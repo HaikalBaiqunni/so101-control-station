@@ -7,20 +7,29 @@ The task: *measure the width of the object and sort it - under 40 mm into the bl
 bin.* A scripted expert (`core/sim_expert.py`) demonstrates it; the policy learns from those demonstrations.
 
 > **Status:** steps 1 and 2 were run end to end (100 episodes generated and exported, loads back in LeRobot);
-> step 4's runner is tested by replaying expert actions. **Training itself has not been run yet** - the first
-> attempt stopped for a missing package (now in step 0), so the flags in step 3 are untested. Check them
-> against `lerobot-train --help` for your LeRobot version, and expect to adjust.
+> step 4's runner is tested by replaying expert actions. On 2026-12-14 a 60-step smoke run went through every
+> step (generate, export, train, evaluate) on the office RTX 4090 laptop with LeRobot 0.7.1; the step 3 command
+> below is the one that ran. **A full training run has not been done yet.**
 
 ## 0. Setup (once)
 
 ```powershell
 pip install -r requirements.txt
-pip install "lerobot[dataset]" "lerobot[training]"
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+pip install "lerobot[dataset,training]" --extra-index-url https://download.pytorch.org/whl/cu126
 ```
 
 `lerobot[training]` (it brings `accelerate`) is only needed to train; `lerobot-train` stops at start-up without it.
 
 LeRobot needs a CUDA build of PyTorch to use the GPU (`python -c "import torch; print(torch.cuda.is_available())"`).
+A plain `pip install lerobot` on Windows brings the CPU build, hence the CUDA index above. Checked on the office
+machine (2026-12-14) in a separate conda env cloned from the GUI env: torch 2.14.1+cu126, LeRobot 0.7.1,
+`cuda True` on the RTX 4090 laptop GPU.
+
+**Laptops with two GPUs (Windows):** MuJoCo renders with whatever GPU Windows gives `python.exe`, by default the
+integrated one. On the office laptop that was the Intel iGPU: about 80 ms per frame, so the generator took ~78 s
+per episode instead of ~7 s (profiled: `mjr_render` + `mjr_readPixels` were 97% of the time; physics ~2 s). Fix:
+Windows Settings > System > Display > Graphics, add the env's `python.exe`, set it to High performance.
 Rendering the cameras needs OpenGL, so run the generator and the evaluation on a machine with a display or a
 GPU driver, not on a bare CI runner. On Windows, `torchcodec` may fail to load; LeRobot then falls back to PyAV
 by itself - the message is harmless.
@@ -50,8 +59,17 @@ action (7), and the instruction as the task.
 ## 3. Train ACT
 
 ```powershell
-lerobot-train --dataset.repo_id=local/sim-sort-1obj --dataset.root=outputs/lerobot/sim-sort-1obj --policy.type=act --policy.device=cuda --policy.push_to_hub=false --batch_size=8 --steps=30000 --save_freq=5000 --num_workers=2 --output_dir=outputs/train/act-sort --job_name=act-sort --wandb.enable=false
+lerobot-train --dataset.repo_id=local/sim-sort-1obj --dataset.root=outputs/lerobot/sim-sort-1obj --policy.type=act --policy.device=cuda --policy.push_to_hub=false --batch_size=8 --steps=30000 --save_freq=5000 --num_workers=2 --output_dir=outputs/train/act-sort --job_name=act-sort
 ```
+
+Smoke-tested on LeRobot 0.7.1 (2026-12-14, 5 episodes, 60 steps, batch 8): about 11 steps/s on the RTX 4090
+laptop GPU, 1.5 GB of GPU memory, loss 40 -> 5.3, checkpoint written and loaded back by step 4. Two things found:
+
+- `--wandb.enable` no longer exists in 0.7.1 (logging moved to `--trackio.*`, off by default): leave it out.
+- **Windows:** after saving a checkpoint LeRobot links `checkpoints/last` with a symlink, which needs Developer Mode
+  (Settings > System > For developers) or an administrator shell. Without it the run stops with
+  `WinError 1314` right after the first checkpoint - the checkpoint itself is saved. Turn Developer Mode on before a
+  long run, or set `--save_freq` equal to `--steps`. Without `last`, point step 4 at `checkpoints/<step>/...`.
 
 Sizing: on a 4 GB GTX 1650 keep `--batch_size` at 8 or below; on a 16 GB RTX 4090 laptop use 32 or more and raise
 `--num_workers`. Checkpoints land in `outputs/train/act-sort/checkpoints/<step>/pretrained_model`. Resume with
