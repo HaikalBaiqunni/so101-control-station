@@ -56,10 +56,20 @@ def export(source: Path, repo_id: str, root: Path | None, push: bool, include_sh
         height, width = first.shape[:2]
         features[f"observation.images.{camera}"] = {
             "dtype": "video", "shape": (height, width, 3), "names": ["height", "width", "channels"]}
+    extras = []   # more cameras (e.g. the simulator's wrist camera)
+    for key in meta.get("extra_camera_keys", []):
+        video = next((p / f"{key}.mp4" for p in episodes if (p / f"{key}.mp4").exists()), None)
+        if video is None:
+            continue
+        height, width = next(read_frames(video)).shape[:2]
+        features[f"observation.images.{key}"] = {
+            "dtype": "video", "shape": (height, width, 3), "names": ["height", "width", "channels"]}
+        extras.append(key)
+    use_videos = first_video is not None or bool(extras)
 
     dataset = LeRobotDataset.create(
         repo_id=repo_id, fps=int(meta["fps"]), features=features, root=root,
-        robot_type=meta.get("robot_type") or None, use_videos=first_video is not None)
+        robot_type=meta.get("robot_type") or None, use_videos=use_videos)
 
     written = 0
     for folder in episodes:
@@ -70,13 +80,18 @@ def export(source: Path, repo_id: str, root: Path | None, push: bool, include_sh
         data = np.load(folder / "data.npz")
         state, action = data["state"], data["action"]
         frames = list(read_frames(folder / f"{camera}.mp4")) if first_video is not None else None
+        extra_frames = {key: list(read_frames(folder / f"{key}.mp4")) for key in extras}
         count = len(state) if frames is None else min(len(state), len(frames))
+        for seq in extra_frames.values():
+            count = min(count, len(seq))
         if frames is not None and len(frames) != len(state):
             print(f"{folder.name}: {len(state)} samples but {len(frames)} video frames; using {count}")
         for i in range(count):
             frame = {"observation.state": state[i], "action": action[i], "task": info.get("task") or "task"}
             if frames is not None:
                 frame[f"observation.images.{camera}"] = frames[i]
+            for key, seq in extra_frames.items():
+                frame[f"observation.images.{key}"] = seq[i]
             dataset.add_frame(frame)
         dataset.save_episode()
         written += 1

@@ -59,7 +59,14 @@ from core.session_logger import SessionLogger
 from core.setup_worker import SetupWorker
 from core.sim_camera import SimDepthCamera, depth_preview
 from core.sim_scene import CAMERA_NAME, CAMERA_SIZE, default_scene_dir
-from core.sim_worker import SIM_CAMERA_SOURCE, SIM_PORT, SimCameraWorker, SimRobotWorker
+from core.sim_worker import (
+    SIM_CAMERA_SOURCE,
+    SIM_CAMERA_SOURCES,
+    SIM_PORT,
+    SIM_WRIST_CAMERA_SOURCE,
+    SimCameraWorker,
+    SimRobotWorker,
+)
 from core.twin_worker import TwinWorker
 from core.workers import CameraWorker, GamepadWorker, RobotWorker
 
@@ -974,7 +981,8 @@ class MainWindow(QMainWindow):
         self._sim_info = info
         self.gripper_gauge_panel.camera_measure.set_available(True)
         self._on_twin_load(info.xml_path, remember=False, kinematics_path=info.physics_xml_path)
-        self.camera_panel.set_extra_sources([(SIM_CAMERA_SOURCE, "Simulation - top camera")])
+        self.camera_panel.set_extra_sources([(SIM_CAMERA_SOURCE, "Simulation - top camera"),
+                                             (SIM_WRIST_CAMERA_SOURCE, "Simulation - wrist camera")])
         self.connection_panel.set_scene_text("Objects (ground truth, L x W x H): " + "; ".join(
             f"{o.length_mm:.0f} x {o.width_mm:.0f} x {o.height_mm:.0f} mm {o.shape}" for o in info.objects))
         self.session_logger.log_event(f"Simulation scene: {info.describe()} ({info.xml_path})")
@@ -2135,12 +2143,12 @@ class MainWindow(QMainWindow):
         from core.realsense_legacy import L515CameraWorker, is_l515_source
         from core.realsense_legacy import parse_source as parse_l515_source
 
-        if source == SIM_CAMERA_SOURCE:
+        if source in SIM_CAMERA_SOURCES:
             if not isinstance(self.robot_worker, SimRobotWorker):
                 self.camera_panel.slot(slot).show_error("Connect the simulation first (Connection: Simulation).")
                 return
             self.camera_panel.set_busy(True, "starting the simulation camera...", slot)
-            worker = SimCameraWorker(self.robot_worker)
+            worker = SimCameraWorker(self.robot_worker, camera=SIM_CAMERA_SOURCES[source])
         elif is_l515_source(source):
             serial, mode = parse_l515_source(source)
             self.camera_panel.set_busy(True, f"starting RealSense L515 {serial} ({mode})...", slot)

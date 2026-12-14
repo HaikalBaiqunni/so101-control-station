@@ -64,6 +64,9 @@ core/
   sim_skills.py        Scripted top-down motions on SimRobot (IK moves, straight
                        descents) and the app's GripperGauge run against the
                        physics; gauge calibration on reference blocks.
+  sim_expert.py        The scripted measure-and-sort expert (look, reach, gauge,
+                       grip, sort, home) at a fixed control rate, for training
+                       demonstrations; optional top + wrist RGB via OpenGL.
 
 ui/
   main_window.py       Wires everything together. Owns control-source

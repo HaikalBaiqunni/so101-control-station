@@ -26,6 +26,39 @@ def test_safe_dataset_name():
     assert safe_dataset_name("../../x") == "x"
 
 
+def test_extra_cameras_and_labels(tmp_path):
+    ds = Dataset(str(tmp_path), "multi", JOINTS, 30, "top", "test_robot", extra_camera_keys=("wrist",))
+    rec = EpisodeRecorder(ds)
+    rec.start("sort")
+    for i in range(10):
+        # the wrist frame is missing once: the last one is repeated so both videos stay in step
+        rec.add_sample({"a": i}, {"a": i}, frame(i), frame_id=i,
+                       extra_frames=None if i == 5 else {"wrist": frame(255 - i)})
+    rec.finish(labels={"width_mm": 31.5})
+    folder = ds.episode_path(0)
+    meta = json.load(open(os.path.join(folder, "meta.json"), encoding="utf-8"))
+    assert meta["labels"] == {"width_mm": 31.5}
+    assert meta["extra_videos"] == {"wrist": "wrist.mp4"}
+    import cv2
+    capture = cv2.VideoCapture(os.path.join(folder, "wrist.mp4"))
+    count = 0
+    while capture.read()[0]:
+        count += 1
+    capture.release()
+    assert count == 10
+    dataset_meta = json.load(open(os.path.join(ds.path, "dataset.json"), encoding="utf-8"))
+    assert dataset_meta["extra_camera_keys"] == ["wrist"]
+    with pytest.raises(ValueError):    # the same dataset without the wrist camera does not match
+        Dataset(str(tmp_path), "multi", JOINTS, 30, "top", "test_robot").ensure()
+
+
+def test_old_datasets_without_extra_cameras_still_match(tmp_path):
+    make(tmp_path).ensure()
+    meta = json.load(open(os.path.join(make(tmp_path).path, "dataset.json"), encoding="utf-8"))
+    assert "extra_camera_keys" not in meta
+    make(tmp_path).ensure()
+
+
 def test_episode_roundtrip_and_numbering(tmp_path):
     ds = make(tmp_path)
     rec = EpisodeRecorder(ds)
