@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Simulation mode for the reBot B601-DM** (Connection card: *Simulation (MuJoCo, no hardware)*). A simulated
+  follower behind the same interface as the Damiao worker, so jog, teaching, the leader relay and the Recorder drive
+  it unchanged; a table with randomly sized and coloured objects (boxes, cylinders) and two bins, re-randomised by
+  *New scene*, with each object's true size shown; and an overhead camera (*Simulation - top camera*) the Recorder
+  can film.
+  - `core/sim_scene.py` builds the workcell from the bundled MJCF with MjSpec: finger pads replacing the
+    overlapping finger hulls, gravity-compensated links, grasp-friendly contacts, a robot-touches-objects-only
+    collision scheme, measured lighting for the top camera.
+  - `core/sim_robot.py` runs the physics in the app's units (the twin's own fraction mapping), with POS_VEL-style
+    speed capping and torque on/off.
+  - `core/sim_worker.py`: `SimRobotWorker` and `SimCameraWorker`.
+  - The twin follows the simulator's full state (robot and objects); objects are left out of the ghost arm.
+- `KinematicChain.solve_pose`: goal-seeking pose IK (damped least squares, joint limits respected, extra start
+  points to escape a stall), the basis for scripted picks.
+
+### Fixed
+
+- **The HUD showed "0°" for a motor with no temperature reading** (Damiao, and now the simulation), which reads as a
+  measurement. It shows "–" instead.
+
 ### Removed
 
 - **Basler camera support** (`pypylon`, the `basler` extra, `core/basler_camera.py`): it is not used any more.

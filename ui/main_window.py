@@ -56,6 +56,8 @@ from core.robot_profiles import (
 from core.servo_bus import JOINT_ORDER, MAX_RES, MODEL_RESOLUTION
 from core.session_logger import SessionLogger
 from core.setup_worker import SetupWorker
+from core.sim_scene import default_scene_dir
+from core.sim_worker import SIM_CAMERA_SOURCE, SIM_PORT, SimCameraWorker, SimRobotWorker
 from core.twin_worker import TwinWorker
 from core.workers import CameraWorker, GamepadWorker, RobotWorker
 
@@ -85,6 +87,9 @@ from .telemetry_panel import TelemetryPanel, convert_telemetry
 from .top_bar import ShellHost, TopBar
 from .twin_panel import TwinPanel
 from .workspace_view import ModeRail, WorkspaceView
+
+# Robot profiles with a simulated workcell (core/sim_scene.py builds the reBot B601-DM's).
+SIMULATED_PROFILES = ("rebot_b601_dm",)
 
 GAMEPAD_TICK_MS = 33          # ~30 Hz jog integration
 GAMEPAD_DEADZONE = 0.15
@@ -375,6 +380,7 @@ class MainWindow(QMainWindow):
         self.camera_workers: dict[int, object] = {}   # camera slot -> its worker; slot 0 is the one the recorder uses
         self.gamepad_worker: GamepadWorker | None = None
         self.twin_worker: TwinWorker | None = None
+        self._twin_path = ""   # the MJCF the twin was last asked to show
         self.current_positions: dict[str, float] = dict.fromkeys(JOINT_ORDER, 0.0)
         # (lo, hi) in degrees, from whichever calibration is currently loaded -
         # used to turn a raw degree value into "fraction of real travel" for
@@ -590,6 +596,7 @@ class MainWindow(QMainWindow):
         self.dm_calibration_page.gripper_calibrate_requested.connect(self._on_dm_gripper_calibrate_requested)
         self.dm_calibration_page.gripper_auto_requested.connect(self._on_gripper_auto_range)
         self.connection_panel.calibrate_gripper_auto_requested.connect(self._on_gripper_auto_range)
+        self.connection_panel.new_scene_requested.connect(self._on_sim_new_scene)
         self.dm_calibration_page.leader_calibrate_requested.connect(self._on_leader_calibrate_requested)
         self.dm_calibration_page.open_ids_requested.connect(self._show_motors_and_ids)
         self.dm_setup_panel.set_mapping(self._load_settings().get("dm_can_id_mapping", {}))
@@ -805,6 +812,7 @@ class MainWindow(QMainWindow):
             self.setup_panel.setToolTip(note)
 
         self.connection_panel.set_gripper_calibration_visible(self.robot_profile.key == "rebot_b601_dm")
+        self.connection_panel.set_simulation_available(self.robot_profile.key in SIMULATED_PROFILES)
         self._sync_rail()
 
     # ---------------------------------------------------------------- shutdown helper
@@ -823,6 +831,9 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------- robot (follower / target)
     def _on_connect(self, port: str, calibration_path: str) -> None:
+        if port == SIM_PORT:
+            self._on_sim_connect()
+            return
         if not port:
             QMessageBox.warning(self, "No port", "Pick a serial port first.")
             return
@@ -924,6 +935,60 @@ class MainWindow(QMainWindow):
         self._push_speed()   # the Speed slider may have been moved before connecting
         self.robot_worker.start()
 
+    # ---------------------------------------------------------------- simulation (MuJoCo follower)
+    def _on_sim_connect(self) -> None:
+        """A simulated follower instead of the real arm: core/sim_worker.py, behind the same
+        robot_worker interface, so every control path drives it unchanged."""
+        if self.robot_profile.key not in SIMULATED_PROFILES:
+            QMessageBox.information(self, "No simulation", f"There is no simulated workcell for {self.robot_profile.label} yet.")
+            return
+        self.session_logger.log_event("Follower (simulation): starting")
+        self.robot_worker = SimRobotWorker(self.robot_profile)
+        self.robot_worker.scene_ready.connect(self._on_sim_scene_ready)
+        self.robot_worker.positions_updated.connect(self._on_positions_updated)
+        self.robot_worker.telemetry_updated.connect(self._on_telemetry_updated)
+        self.robot_worker.error.connect(self._on_robot_error)
+        self.robot_worker.connection_changed.connect(self._on_connection_changed)
+        self._push_speed()
+        self.robot_worker.start()
+
+    def _on_sim_scene_ready(self, info) -> None:
+        if self.sender() is not self.robot_worker:
+            return   # a retiring simulation's last scene
+        self._on_twin_load(info.xml_path, remember=False)
+        self.camera_panel.set_extra_sources([(SIM_CAMERA_SOURCE, "Simulation - top camera")])
+        self.connection_panel.set_scene_text("Objects (ground truth, L x W x H): " + "; ".join(
+            f"{o.length_mm:.0f} x {o.width_mm:.0f} x {o.height_mm:.0f} mm {o.shape}" for o in info.objects))
+        self.session_logger.log_event(f"Simulation scene: {info.describe()} ({info.xml_path})")
+
+    def _on_sim_new_scene(self) -> None:
+        if isinstance(self.robot_worker, SimRobotWorker):
+            self.robot_worker.request_new_scene()
+
+    def _sim_twin_qpos(self):
+        """The simulator's full state for the twin, only while the twin shows that same scene."""
+        worker = self.robot_worker
+        if not isinstance(worker, SimRobotWorker):
+            return None
+        snap = worker.snapshot()
+        if snap is None or snap[1] != self._twin_path:
+            return None
+        return snap[2]
+
+    def _sim_teardown(self) -> None:
+        """Undo what a simulation session added: its camera source (stopping any slot that
+        shows it) and its scene in the twin, which goes back to the profile's own model."""
+        for slot, worker in list(self.camera_workers.items()):
+            if isinstance(worker, SimCameraWorker):
+                self.camera_panel.slot(slot).mark_stopped()
+                self._on_camera_stop(slot)
+        self.camera_panel.set_extra_sources([])
+        if self._twin_path.startswith(default_scene_dir()):
+            path = (self._load_settings().get("mjcf_path_by_profile", {}).get(self.robot_profile.key)
+                    or self.robot_profile.default_mjcf_path)
+            if path:
+                self._on_twin_load(path, remember=False)
+
     def _on_fashionstar_leader_connect(self, port: str) -> None:
         """Leader-arm connect for the B601-DM's real leader - Seeed's Star Arm
         102 (FashionStar UART smart servos, core/fashionstar_bus.py) - a
@@ -1012,6 +1077,8 @@ class MainWindow(QMainWindow):
             self.robot_worker = None
             self.session_logger.log_event(f"Follower: disconnecting from {worker.port}")
             self._retire_worker(worker)
+            if isinstance(worker, SimRobotWorker):
+                self._sim_teardown()
         # Drop the follower's calibrated ranges with it. Keeping them would
         # leave the jog clamp and the twin's degree->fraction mapping silently
         # scaled to an arm that is no longer attached - and a NEW connection
@@ -2014,7 +2081,13 @@ class MainWindow(QMainWindow):
         from core.realsense_legacy import L515CameraWorker, is_l515_source
         from core.realsense_legacy import parse_source as parse_l515_source
 
-        if is_l515_source(source):
+        if source == SIM_CAMERA_SOURCE:
+            if not isinstance(self.robot_worker, SimRobotWorker):
+                self.camera_panel.slot(slot).show_error("Connect the simulation first (Connection: Simulation).")
+                return
+            self.camera_panel.set_busy(True, "starting the simulation camera...", slot)
+            worker = SimCameraWorker(self.robot_worker)
+        elif is_l515_source(source):
             serial, mode = parse_l515_source(source)
             self.camera_panel.set_busy(True, f"starting RealSense L515 {serial} ({mode})...", slot)
             worker = L515CameraWorker(serial, mode)
@@ -2812,6 +2885,7 @@ class MainWindow(QMainWindow):
         self._update_teleop_ui()
         if self.twin_worker:
             self.twin_worker.set_fractions(self._positions_to_fractions())
+            self.twin_worker.set_raw_qpos(self._sim_twin_qpos())
             self.twin_worker.set_ghost(self._compute_ghost())
             self.twin_worker.set_frame_overlay(self._frame_overlay())
 
@@ -2844,18 +2918,21 @@ class MainWindow(QMainWindow):
         return fractions
 
     # ---------------------------------------------------------------- digital twin
-    def _on_twin_load(self, path: str) -> None:
+    def _on_twin_load(self, path: str, remember: bool = True) -> None:
         if not path:
             return
         self._build_kinematics(path)
+        self._twin_path = path
         # Remembered per robot profile (not one single global path), so
         # switching the Robot combo back and forth doesn't keep discarding
         # a path the user deliberately typed in for one of them - covers
         # both this being reached from the user's own Browse+Load click and
-        # from _on_robot_profile_changed's auto-load.
-        mjcf_paths = dict(self._load_settings().get("mjcf_path_by_profile", {}))
-        mjcf_paths[self.robot_profile.key] = path
-        self._save_setting("mjcf_path_by_profile", mjcf_paths)
+        # from _on_robot_profile_changed's auto-load. A generated simulation
+        # scene is NOT remembered: it is a throwaway file (see core/sim_scene.py).
+        if remember:
+            mjcf_paths = dict(self._load_settings().get("mjcf_path_by_profile", {}))
+            mjcf_paths[self.robot_profile.key] = path
+            self._save_setting("mjcf_path_by_profile", mjcf_paths)
         if self.twin_worker:
             old_worker = self.twin_worker
             self.twin_worker = None

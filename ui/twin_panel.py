@@ -478,8 +478,13 @@ class TwinPanel(QGroupBox):
                 painter.drawRoundedRect(fill_rect, 2, 2)
 
             temp_rect = QRectF(bar_x + HUD_BAR_W + 6, y, panel_rect.right() - (bar_x + HUD_BAR_W + 6) - 8, HUD_ROW_H)
-            painter.setPen(QColor(_hud_temp_color(temp)))
-            painter.drawText(temp_rect, Qt.AlignRight | Qt.AlignVCenter, f"{temp:.0f}°")
+            if "temperature" in values:
+                painter.setPen(QColor(_hud_temp_color(temp)))
+                painter.drawText(temp_rect, Qt.AlignRight | Qt.AlignVCenter, f"{temp:.0f}°")
+            else:
+                # a bus with no temperature reading (Damiao, the simulation): "0°" would read as measured
+                painter.setPen(QColor(COLORS["text_muted"]))
+                painter.drawText(temp_rect, Qt.AlignRight | Qt.AlignVCenter, "–")
 
             y += HUD_ROW_H
 
