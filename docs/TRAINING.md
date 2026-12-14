@@ -9,7 +9,8 @@ bin.* A scripted expert (`core/sim_expert.py`) demonstrates it; the policy learn
 > **Status:** steps 1 and 2 were run end to end (100 episodes generated and exported, loads back in LeRobot);
 > step 4's runner is tested by replaying expert actions. On 2026-12-14 a 60-step smoke run went through every
 > step (generate, export, train, evaluate) on the office RTX 4090 laptop with LeRobot 0.7.1; the step 3 command
-> below is the one that ran. **A full training run has not been done yet.**
+> below is the one that ran. The first full ACT run (30k steps) followed the same day: **50% success** in the
+> simulator - see "First full run" under step 4.
 
 ## 0. Setup (once)
 
@@ -94,6 +95,18 @@ python tools/eval_policy_sim.py outputs/train/act-sort/checkpoints/last/pretrain
 Each episode is a fresh scene (seeds the generator never uses). Success is judged from the physics. Reported:
 `success_rate` (object in the bin its true width calls for), `in_any_bin_rate` (did the task at all) and
 `sorted_correctly_given_in_bin` (the metrology part). `--videos` saves top + wrist rollouts next to `eval.json`.
+
+### First full run (2026-12-14, office RTX 4090 laptop)
+
+Trained with `tools/lerobot_train_win.py`, the step 3 flags plus `--batch_size=32 --num_workers=4 --log_freq=500`,
+on the 100-episode dataset (50,262 frames). 30,000 steps took 2 h 9 min (~4 steps/s, 4 GB GPU memory); loss
+fell to 0.036 (L1 0.035). Data loading took about as long per step as the update (0.12 s vs 0.14 s), so more
+`--num_workers` may help.
+
+Evaluation, 20 episodes, `last` checkpoint: **success 0.50**, in any bin 0.60, sorted correctly given in a bin 0.83,
+returned home 0.50. The 10 failures: 8 episodes where the object never reached a bin within 30 s, and 2 mis-sorts,
+both near the 40 mm threshold (44.9 mm into blue, 36.7 mm into orange). Not yet looked into: watching the failure
+videos, evaluating earlier checkpoints, more demonstrations.
 
 ## 5. Next: a language-conditioned policy
 
