@@ -44,7 +44,16 @@ core/
   session_logger.py    Timestamped markdown debug log under logs/.
   kinematics.py        Cartesian kinematics on the twin's MJCF: TCP pose, Jacobian,
                        resolved-rate jog step in the World or Tool frame,
-                       per-axis reachability. Private MjModel, no GL.
+                       per-axis reachability, goal-seeking pose IK.
+                       Private MjModel, no GL.
+  sim_scene.py         The simulated B601-DM workcell (MjSpec): table, random
+                       objects with ground-truth sizes, bins, overhead camera,
+                       finger pads, gravity compensation. Written to an XML the
+                       twin and the sim camera load too.
+  sim_robot.py         Physics of that scene in the app's units (the twin's
+                       fraction mapping), POS_VEL-style speed cap, torque on/off.
+  sim_worker.py        SimRobotWorker (a drop-in for DmRobotWorker) and
+                       SimCameraWorker (a camera source rendering the top camera).
 
 ui/
   main_window.py       Wires everything together. Owns control-source

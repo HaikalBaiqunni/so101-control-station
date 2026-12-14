@@ -22,7 +22,8 @@ physical AI. This app collapses it into one workspace plus a Setup hub.
 ## Contents
 
 [Tour](#tour) · [Quick start](#quick-start) · [Supported robots](#supported-robots) · [The layout](#the-layout) ·
-[Driving a robot](#driving-a-robot) · [The reBot B601-DM](#the-rebot-b601-dm) · [Cameras](#cameras) ·
+[Driving a robot](#driving-a-robot) · [The reBot B601-DM](#the-rebot-b601-dm) ·
+[Simulation](#simulation-rebot-b601-dm) · [Cameras](#cameras) ·
 [Safety](#safety) · [Requirements](#requirements) · [Documentation](#documentation) ·
 [Relationship to LeRobot](#relationship-to-lerobot) · [Known limitations](#known-limitations)
 
@@ -320,6 +321,37 @@ The B601-DM's matched leader is a *completely different* device from the followe
 
 ---
 
+## Simulation (reBot B601-DM)
+
+A MuJoCo copy of the B601-DM on a table, for trying things - and, next, for generating training data - without
+the real arm. On the Connection card, turn on **Simulation (MuJoCo, no hardware)** and press **Connect**.
+
+- **The same app, a simulated follower.** The simulator sits behind the same interface as the real Damiao worker,
+  so Jog (Joint / World / Tool), teaching playback, the leader relay and the Recorder all drive it unchanged. It
+  speaks the real arm's units and directions (gripper 0 = open, 100 = closed) and approaches goals at the Speed
+  slider's velocity cap, like the motors' POS_VEL mode.
+- **A workcell to pick in.** A table, three objects of random shape (boxes, cylinders), size and colour, and two
+  bins. **New scene** re-randomises the objects and keeps the arm's pose. The card lists each object's true size
+  (length x width x height, mm) - the ground truth a measurement can be checked against.
+- **An overhead camera.** In the Camera panel pick **Simulation - top camera**: a fixed camera 70 cm above the table
+  looking straight down. Started in the first camera, it is what the Recorder films.
+- **Real physics, not a preview.** Objects rest, slide and are grasped. A scripted top-down grasp lifts every object
+  of several random scenes in the test suite.
+
+What is simulated and what is not:
+
+- The finger pads are simple boxes on the fingers' inner faces (the URDF's finger collision meshes are convex hulls
+  that overlap across the jaw, so nothing could be held between them). The pad gap is exactly twice the finger
+  slide: 0-100 mm in the model. Measure your real gripper's opening; the model's is not a measurement of it.
+- The arm's links are gravity-compensated and its motors are the MJCF's generic position servos (kp 200), not an
+  identified model of the real Damiao motors. Expect real dynamics to differ.
+- The arm touches objects only: **it passes through the table, the bins and itself** (its coarse collision hulls
+  otherwise locked joint 1 against the base). Anything driving it has to keep clear of them.
+- Contacts are soft: a gripper squeezing an object stops 2-3 mm short of its true width.
+- Torque OFF makes the simulated arm limp but, being gravity-compensated, it floats where it is.
+
+---
+
 ## Cameras
 
 The **Cameras** tile shows cameras next to the twin, handy for comparing it with the real arm. Pick the device in the
@@ -443,6 +475,9 @@ Calibration files remain byte-compatible in both directions: use this app for se
 - **The Damiao library (`core/dm_can.py`) has no software stall or current protection.** POS_VEL's onboard loop keeps
   applying torque toward an unreachable target (this is what blew a follower's fuse before the gripper calibration
   existed): an external fuse sized to the motor is the real safety net, not this app.
+- **The simulation is not a model of your arm** (see [Simulation](#simulation-rebot-b601-dm)): generic servo gains,
+  gravity-compensated links, no collision between the arm and the furniture, soft contacts. It is for building and
+  testing the pipeline; anything learned there still needs checking - and fine-tuning - on the real robot.
 - **Joints 1-3's motor model (Seeed's "J4340P") has no exact match** in `dm_can.py`'s `DM_Motor_Type` table; `DM4340` is
   the closest proxy for MIT torque / velocity scaling, flagged in code as unverified against a datasheet.
 

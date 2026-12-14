@@ -182,6 +182,10 @@ class CameraPanel(QGroupBox):
     def __init__(self, parent=None):
         super().__init__("CAMERAS (optional)", parent)
         self._devices: list[tuple] = []
+        # Sources that exist only while something in the app provides them (the
+        # simulation's overhead camera), listed ahead of the real cameras.
+        self._extra_sources: list[tuple] = []
+        self._hardware_devices: list[tuple] = []
         self.slots: list[CameraSlot] = []
         self._maximize_available = False
         self._columns = 2
@@ -208,7 +212,8 @@ class CameraPanel(QGroupBox):
         layout.addLayout(self._grid, 1)
         layout.addLayout(buttons)
 
-        self._devices = list_camera_sources()
+        self._hardware_devices = list_camera_sources()
+        self._devices = list(self._hardware_devices)
         self.add_slot()
 
     # ---------------------------------------------------------------- slots
@@ -298,7 +303,16 @@ class CameraPanel(QGroupBox):
         self.start_requested.emit(source, number)
 
     def refresh_devices(self) -> None:
-        self._devices = list_camera_sources()
+        self._hardware_devices = list_camera_sources()
+        self._apply_devices()
+
+    def set_extra_sources(self, sources: list[tuple]) -> None:
+        """Replace the app-provided sources without re-scanning the hardware ones."""
+        self._extra_sources = list(sources)
+        self._apply_devices()
+
+    def _apply_devices(self) -> None:
+        self._devices = self._extra_sources + list(self._hardware_devices)
         for slot in self.slots:
             if not slot.running:
                 slot.set_devices(self._devices)

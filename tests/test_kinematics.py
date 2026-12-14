@@ -18,6 +18,7 @@ from core.kinematics import (
     AXES,
     KinematicChain,
     TcpSpec,
+    rotation_error,
     rpy_deg_from_matrix,
 )
 
@@ -299,3 +300,60 @@ class TestRpy:
         roll, pitch, yaw = rpy_deg_from_matrix(ry)
         assert pitch == pytest.approx(90.0)
         assert math.isfinite(roll) and math.isfinite(yaw)
+
+
+class TestSolvePose:
+    POSES_DEG = ([20, -70, -60, 10, 25, 15], [-40, -100, -50, 30, -20, 60], [70, -60, -90, -20, 40, -30])
+
+    @pytest.mark.parametrize("q_deg", POSES_DEG)
+    def test_recovers_a_reachable_pose(self, rebot, q_deg):
+        target_q = np.radians(q_deg)
+        rebot.set_q(target_q)
+        pos, rot = rebot.tcp_pose()
+        result = rebot.solve_pose(pos, rot, q0=np.radians([0, -80, -80, 0, 0, 0]))
+        assert result.success
+        rebot.set_q(result.q)
+        got_pos, got_rot = rebot.tcp_pose()
+        assert got_pos == pytest.approx(pos, abs=3e-4)
+        assert np.linalg.norm(rotation_error(got_rot, rot)) < 3e-3
+
+    def test_position_only_ignores_orientation(self, rebot):
+        rebot.set_q(np.radians(self.POSES_DEG[0]))
+        pos, _ = rebot.tcp_pose()
+        result = rebot.solve_pose(pos, None, q0=np.radians([0, -80, -80, 0, 0, 0]))
+        assert result.success and result.rotation_error_rad == 0.0
+
+    def test_stays_inside_the_joint_limits(self, rebot):
+        lo, hi = rebot.joint_limits()
+        result = rebot.solve_pose([0.30, 0.10, 0.05], None, q0=np.zeros(6))
+        assert np.all(result.q >= lo - 1e-9) and np.all(result.q <= hi + 1e-9)
+
+    def test_an_unreachable_target_fails_cleanly(self, rebot):
+        result = rebot.solve_pose([3.0, 0.0, 0.0], None, q0=np.radians([0, -80, -80, 0, 0, 0]), iterations=80)
+        assert not result.success
+        assert result.position_error_m > 1.0
+
+    def test_seeds_rescue_a_start_that_stalls(self, rebot):
+        # From the arm folded up over its base, a top-down target out over the table stalls
+        # against the joint limits; a second start from above the table gets there.
+        down = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]])
+        target = [0.25, 0.05, 0.10]
+        folded = np.radians([0, -30, -110, 90, 0, 0])
+        ready = np.radians([0, -87.1, -83.4, 86.2, 0, 0])
+        alone = rebot.solve_pose(target, down, q0=folded)
+        rescued = rebot.solve_pose(target, down, q0=folded, seeds=(ready,))
+        assert rescued.success
+        assert rescued.position_error_m <= alone.position_error_m
+
+
+class TestRotationError:
+    def test_zero_for_identical_frames(self):
+        assert rotation_error(np.eye(3), np.eye(3)) == pytest.approx(np.zeros(3))
+
+    def test_points_along_the_rotation_axis(self):
+        a = math.radians(10)
+        rz = np.array([[math.cos(a), -math.sin(a), 0], [math.sin(a), math.cos(a), 0], [0, 0, 1]])
+        err = rotation_error(np.eye(3), rz)
+        assert err[:2] == pytest.approx([0, 0], abs=1e-12)
+        assert err[2] == pytest.approx(math.sin(a))
+

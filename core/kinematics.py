@@ -38,6 +38,8 @@ from dataclasses import dataclass, field
 import mujoco
 import numpy as np
 
+from .mjcf import load_without_visuals
+
 AXES = ("x", "y", "z", "rx", "ry", "rz")
 FRAMES = ("world", "tool")
 
@@ -141,6 +143,22 @@ class StepResult:
     saturated: bool         # the joint-rate cap had to slow the move down
 
 
+@dataclass
+class IkResult:
+    q: np.ndarray
+    success: bool
+    position_error_m: float
+    rotation_error_rad: float
+    iterations: int
+
+
+def rotation_error(current: np.ndarray, target: np.ndarray) -> np.ndarray:
+    """World-frame rotation vector that turns `current` toward `target` (both 3x3, columns =
+    the frame's axes). Exact direction, magnitude = sin of the angle for small angles - the
+    usual orientation error for a damped-least-squares IK step."""
+    return 0.5 * sum(np.cross(current[:, i], target[:, i]) for i in range(3))
+
+
 class KinematicChain:
     def __init__(
         self,
@@ -150,7 +168,9 @@ class KinematicChain:
         damping: float = DEFAULT_DAMPING,
         max_joint_rate_deg_s: float = DEFAULT_MAX_JOINT_RATE_DEG_S,
     ):
-        self.model = mujoco.MjModel.from_xml_path(mjcf_path)
+        # Without the visual meshes: identical kinematics, a fraction of the memory (the
+        # bundled B601-DM model is ~160 MB with them - see core.mjcf.strip_visuals).
+        self.model = load_without_visuals(mjcf_path)
         self.data = mujoco.MjData(self.model)
         self.damping = damping
         self.max_joint_rate = math.radians(max_joint_rate_deg_s)
@@ -313,3 +333,73 @@ class KinematicChain:
         q_new = np.clip(qv + dq * dt, lo, hi)
         self.set_q(q_new)
         return StepResult(q_new, [n for n, b in zip(self.joint_names, blocked, strict=True) if b], saturated)
+
+    # ---------------------------------------------------------------- pose IK
+    def solve_pose(
+        self,
+        target_pos,
+        target_rot=None,
+        q0=None,
+        iterations: int = 300,
+        tol_pos_m: float = 2e-4,
+        tol_rot_rad: float = 2e-3,
+        damping: float = 0.01,
+        max_step_rad: float = 0.2,
+        seeds=(),
+    ) -> IkResult:
+        """Joint values that put the TCP at `target_pos` (and, if given, `target_rot`, a 3x3
+        whose columns are the wanted tool axes in world coordinates), starting from `q0`
+        (default: the current q) and staying inside the joint limits.
+
+        A goal-seeking solve, unlike step(): it iterates damped least squares on the full
+        pose error until it converges or gives up, for a scripted move to a known place
+        rather than a held jog button. The result says whether it got there - a target
+        outside the workspace returns the closest pose found with success False, never an
+        exception. Position-only when target_rot is None (the arm keeps whatever
+        orientation the nearest solution has).
+
+        Gradient-style IK can stall against a joint limit when it starts far from the goal
+        (measured: from the B601-DM folded up over its base, a top-down target 30 cm away
+        ended pinned at three limits). `seeds` are further starting points tried, in order,
+        only if the previous attempt fails; the best attempt is returned."""
+        best = None
+        for start in (q0, *seeds):
+            result = self._solve_pose_from(start, target_pos, target_rot, iterations,
+                                           tol_pos_m, tol_rot_rad, damping, max_step_rad)
+            if result.success:
+                return result
+            if best is None or (result.position_error_m + result.rotation_error_rad
+                                < best.position_error_m + best.rotation_error_rad):
+                best = result
+        self.set_q(best.q)
+        return best
+
+    def _solve_pose_from(self, q0, target_pos, target_rot, iterations, tol_pos_m, tol_rot_rad,
+                         damping, max_step_rad) -> IkResult:
+        lo, hi = self.joint_limits()
+        q = np.clip(np.asarray(self.q if q0 is None else q0, dtype=float).copy(), lo, hi)
+        target_pos = np.asarray(target_pos, dtype=float)
+        target_rot = None if target_rot is None else np.asarray(target_rot, dtype=float)
+        pos_err = rot_err = float("inf")
+        for i in range(iterations):
+            self.set_q(q)
+            pos, rot = self.tcp_pose()
+            e_pos = target_pos - pos
+            pos_err = float(np.linalg.norm(e_pos))
+            if target_rot is None:
+                rot_err = 0.0
+                error, jac = e_pos, self.jacobian()[:3]
+            else:
+                e_rot = rotation_error(rot, target_rot)
+                rot_err = float(np.linalg.norm(e_rot))
+                error, jac = np.concatenate([e_pos, e_rot]), self.jacobian()
+            if pos_err <= tol_pos_m and rot_err <= tol_rot_rad:
+                return IkResult(q, True, pos_err, rot_err, i)
+            gram = jac @ jac.T + (damping ** 2) * np.eye(jac.shape[0])
+            dq = jac.T @ np.linalg.solve(gram, error)
+            peak = float(np.max(np.abs(dq)))
+            if peak > max_step_rad:
+                dq *= max_step_rad / peak
+            q = np.clip(q + dq, lo, hi)
+        self.set_q(q)
+        return IkResult(q, False, pos_err, rot_err, iterations)

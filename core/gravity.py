@@ -18,6 +18,8 @@ from collections.abc import Iterable
 
 import mujoco
 
+from .mjcf import load_without_visuals
+
 # Hard ceiling on the feed-forward torque sent to each joint (N*m), whatever the model
 # says. Joints 1-3 are the big DM4340-class motors, 4-6 the DM4310 wrist motors; the
 # gripper gets none. Deliberately well under the motors' peak so a wrong model can
@@ -32,7 +34,9 @@ def clamp_ff(joint: str, tau: float) -> float:
 
 class GravityModel:
     def __init__(self, mjcf_path: str, joint_names: Iterable[str]):
-        self.model = mujoco.MjModel.from_xml_path(mjcf_path)
+        # Visual meshes stripped: masses and inertias are unchanged (see core.mjcf.strip_visuals),
+        # and the bundled B601-DM's are ~160 MB this model never uses.
+        self.model = load_without_visuals(mjcf_path)
         self._data = mujoco.MjData(self.model)
         self.total_mass_kg = float(self.model.body_mass.sum())
         self._qpos_adr: dict[str, int] = {}
