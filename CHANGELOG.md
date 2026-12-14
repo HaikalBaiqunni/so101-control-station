@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Object sizes in mm from an overhead depth camera** (Measure task: *Size from camera*, in Simulation mode for
+  now). `core/measure.py` finds the table plane (RANSAC + least-squares refit), segments what stands on it (skipping
+  objects cut off by the image edge and hollow ones such as bins), and measures each object's footprint rectangle
+  (L x W) and height. Against the simulator's ground truth: about 0.5 mm mean error with stereo-like depth noise.
+  `core/sim_camera.py` renders the simulator's depth by ray casting (no GPU) with an optional noise model;
+  `ui/camera_measure_panel.py` shows the annotated depth picture and a measured-vs-true table.
+- **Scripted motions and the gripper gauge in the simulator** (`core/sim_skills.py`): IK moves, straight descents,
+  the app's GripperGauge closing on an object against the physics, and gauge calibration on simulated reference
+  blocks (`sim_scene.reference_blocks`; `build_scene(objects=...)` places given objects). About 0.1 mm error.
 - **Simulation mode for the reBot B601-DM** (Connection card: *Simulation (MuJoCo, no hardware)*). A simulated
   follower behind the same interface as the Damiao worker, so jog, teaching, the leader relay and the Recorder drive
   it unchanged; a table with randomly sized and coloured objects (boxes, cylinders) and two bins, re-randomised by

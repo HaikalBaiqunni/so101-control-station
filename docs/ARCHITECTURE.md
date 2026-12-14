@@ -54,6 +54,16 @@ core/
                        fraction mapping), POS_VEL-style speed cap, torque on/off.
   sim_worker.py        SimRobotWorker (a drop-in for DmRobotWorker) and
                        SimCameraWorker (a camera source rendering the top camera).
+  measure.py           L x W x H in mm of every object on a table from one overhead
+                       depth image: RANSAC table plane, height mask, blobs,
+                       footprint rectangle. Knows nothing of where the depth
+                       came from (simulator now, RealSense later).
+  sim_camera.py        GPU-free depth from a MuJoCo camera by ray casting
+                       (mj_multiRay), a stereo-like noise model, and
+                       SimDepthCamera for measuring a snapshot of the running sim.
+  sim_skills.py        Scripted top-down motions on SimRobot (IK moves, straight
+                       descents) and the app's GripperGauge run against the
+                       physics; gauge calibration on reference blocks.
 
 ui/
   main_window.py       Wires everything together. Owns control-source
@@ -76,6 +86,8 @@ ui/
   telemetry_panel.py   Telemetry drawer. Table/Graph tabs, unit conversion, CSV toggle.
   twin_panel.py        Twin display.
   camera_panel.py      Camera display + device picker.
+  camera_measure_panel.py  "Size from camera" in the Measure task: annotated
+                       depth picture and a measured-vs-true table.
   style.py             Dark QSS theme (palette, pill buttons, floating-card look).
   top_bar.py           Floating top bar (robot picker, chips, drawers, Stop) and ShellHost.
   stage_view.py        The stage: full-bleed twin + floating cards (drag, minimise to

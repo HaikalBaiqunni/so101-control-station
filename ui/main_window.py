@@ -45,6 +45,7 @@ from core.gripper_gauge import (
 )
 from core.gripper_range import GripperRangeFinder
 from core.kinematics import AXES, KinematicChain, TcpSpec, rpy_deg_from_matrix
+from core.measure import MeasureSettings, draw_measurements, measure_objects
 from core.recorder import DEFAULT_CAMERA_KEY, DEFAULT_FPS, Dataset, EpisodeRecorder
 from core.robot_profiles import (
     DEFAULT_PROFILE_KEY,
@@ -56,7 +57,8 @@ from core.robot_profiles import (
 from core.servo_bus import JOINT_ORDER, MAX_RES, MODEL_RESOLUTION
 from core.session_logger import SessionLogger
 from core.setup_worker import SetupWorker
-from core.sim_scene import default_scene_dir
+from core.sim_camera import SimDepthCamera, depth_preview
+from core.sim_scene import CAMERA_NAME, CAMERA_SIZE, default_scene_dir
 from core.sim_worker import SIM_CAMERA_SOURCE, SIM_PORT, SimCameraWorker, SimRobotWorker
 from core.twin_worker import TwinWorker
 from core.workers import CameraWorker, GamepadWorker, RobotWorker
@@ -540,6 +542,9 @@ class MainWindow(QMainWindow):
         self.gripper_gauge_panel.cancel_requested.connect(lambda: self._gauge_abort("cancelled", release=True))
         self.gripper_gauge_panel.settings_changed.connect(self._on_gauge_settings_changed)
         self.gripper_gauge_panel.delete_reference.connect(self._on_gauge_delete_reference)
+        self.gripper_gauge_panel.camera_measure.measure_requested.connect(self._on_camera_measure)
+        self._sim_info = None
+        self._sim_depth_camera: SimDepthCamera | None = None
         self.gripper_gauge_panel.clear_references.connect(self._on_gauge_clear_references)
         self.dm_tune_panel.mit_gains_changed.connect(lambda _gains: self._refresh_gauge_ui())
         self._refresh_gauge_ui()
@@ -966,11 +971,45 @@ class MainWindow(QMainWindow):
     def _on_sim_scene_ready(self, info) -> None:
         if self.sender() is not self.robot_worker:
             return   # a retiring simulation's last scene
+        self._sim_info = info
+        self.gripper_gauge_panel.camera_measure.set_available(True)
         self._on_twin_load(info.xml_path, remember=False, kinematics_path=info.physics_xml_path)
         self.camera_panel.set_extra_sources([(SIM_CAMERA_SOURCE, "Simulation - top camera")])
         self.connection_panel.set_scene_text("Objects (ground truth, L x W x H): " + "; ".join(
             f"{o.length_mm:.0f} x {o.width_mm:.0f} x {o.height_mm:.0f} mm {o.shape}" for o in info.objects))
         self.session_logger.log_event(f"Simulation scene: {info.describe()} ({info.xml_path})")
+
+    def _on_camera_measure(self) -> None:
+        """Size of every object on the table from the overhead depth camera. Only the simulated
+        workcell has one so far; its scene's true sizes are shown next to the measured ones."""
+        panel = self.gripper_gauge_panel.camera_measure
+        worker, info = self.robot_worker, self._sim_info
+        snap = worker.snapshot() if isinstance(worker, SimRobotWorker) else None
+        if info is None or snap is None or snap[1] != info.xml_path:
+            panel.set_status("No simulated scene to measure yet.")
+            return
+        try:
+            if self._sim_depth_camera is None or self._sim_depth_camera.path != info.physics_xml_path:
+                self._sim_depth_camera = SimDepthCamera(info.physics_xml_path, CAMERA_NAME, *CAMERA_SIZE)
+            camera = self._sim_depth_camera
+            frame = camera.render(snap[2])
+            found, _ = measure_objects(frame.depth, frame.intrinsics, MeasureSettings())
+        except (ValueError, OSError) as exc:
+            panel.set_status(f"Could not measure: {exc}")
+            return
+        truths = [(o, frame.world_to_optical(camera.body_position(o.name) * [1, 1, 0])) for o in info.objects]
+        rows = []
+        for obj in found:
+            near = min(truths, key=lambda t: np.linalg.norm(t[1] - obj.center), default=None)
+            truth = None
+            if near is not None and np.linalg.norm(near[1] - obj.center) < 0.02:
+                truth = (near[0].length_mm, near[0].width_mm, near[0].height_mm)
+            rows.append((obj.length_mm, obj.width_mm, obj.height_mm, truth))
+        panel.show_result(draw_measurements(depth_preview(frame.depth), found), rows)
+        panel.set_status(f"{len(found)} object(s) measured from the simulated depth camera "
+                         f"(true sizes from the scene).")
+        self.session_logger.log_event("Camera measure: " + "; ".join(
+            f"{r[0]:.1f} x {r[1]:.1f} x {r[2]:.1f} mm" for r in rows))
 
     def _on_sim_new_scene(self) -> None:
         if isinstance(self.robot_worker, SimRobotWorker):
@@ -989,6 +1028,10 @@ class MainWindow(QMainWindow):
     def _sim_teardown(self) -> None:
         """Undo what a simulation session added: its camera source (stopping any slot that
         shows it) and its scene in the twin, which goes back to the profile's own model."""
+        self._sim_info = None
+        self._sim_depth_camera = None
+        self.gripper_gauge_panel.camera_measure.set_available(
+            False, "Needs a depth camera - available in Simulation mode for now.")
         for slot, worker in list(self.camera_workers.items()):
             if isinstance(worker, SimCameraWorker):
                 self.camera_panel.slot(slot).mark_stopped()

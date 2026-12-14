@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (
 
 from core.gripper_gauge import PRELOAD_RANGE, REPEATS_RANGE, SPEED_RANGE
 
+from .camera_measure_panel import CameraMeasurePanel
+
 MAX_HISTORY = 200
 
 MODE_HINTS = {
@@ -277,6 +279,8 @@ class GripperGaugePanel(QWidget):
         self.calibration_fold = Fold("Calibration (gauge blocks)", calibration, opened=False)
         self.settings_fold = Fold("Settings", settings, opened=False)
         self.help_fold = Fold("How it works", note, opened=False)
+        self.camera_measure = CameraMeasurePanel()
+        self.camera_fold = Fold("Size from camera (L x W x H)", self.camera_measure, opened=True)
         self._first_references = True
 
         # everything scrolls, so a short window never squeezes the controls over each other
@@ -299,6 +303,7 @@ class GripperGaugePanel(QWidget):
         root.addLayout(buttons)
         root.addWidget(self.status_label)
         root.addWidget(last_card)
+        root.addWidget(self.camera_fold)
         root.addWidget(self.calibration_fold)   # the folds come before the history so they stay in view
         root.addWidget(self.settings_fold)
         root.addWidget(self.help_fold)

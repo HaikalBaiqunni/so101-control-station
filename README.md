@@ -337,6 +337,24 @@ the real arm. On the Connection card, turn on **Simulation (MuJoCo, no hardware)
   looking straight down. Started in the first camera, it is what the Recorder films.
 - **Real physics, not a preview.** Objects rest, slide and are grasped. A scripted top-down grasp lifts every object
   of several random scenes in the test suite.
+- **Measuring sizes in mm.** In **Measure**, *Size from camera* measures every object on the table from the overhead
+  depth camera - length x width (the footprint's smallest enclosing rectangle, so a cylinder reads its diameter
+  twice) and height above the table - and lists them next to the scene's true sizes. No camera-to-robot
+  calibration is needed for this: sizes come from the depth geometry alone (`core/measure.py`, written for a
+  RealSense-style depth frame; the simulator's depth comes from ray casting, no GPU needed).
+
+How accurate, checked against ground truth (90 objects in 30 random scenes, 640 x 480, camera 70 cm up):
+
+| Method | Error, mean | Error, worst |
+| --- | --- | --- |
+| Camera, L and W, no noise | 0.2-0.4 mm | 1.6 mm |
+| Camera, L and W, stereo-like depth noise | 0.5-0.7 mm | 3.0 mm |
+| Camera, H, with noise | 0.5 mm | 0.7 mm |
+| Gripper gauge (W), calibrated on 4 reference blocks | 0.1 mm | 0.3 mm |
+
+The gripper gauge is the app's own (`core/gripper_gauge.py`) driven against the physics by `core/sim_skills.py`,
+calibrated the way you would with real gauge blocks. The simulator flatters both: real depth noise, reflections and
+real gripper compliance will make the real numbers worse - which is why the table is there to compare against.
 
 What is simulated and what is not:
 
