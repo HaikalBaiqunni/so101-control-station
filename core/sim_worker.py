@@ -1,0 +1,230 @@
+"""
+Qt workers for the simulated reBot B601-DM.
+
+SimRobotWorker is a drop-in for DmRobotWorker: the same signals
+(positions_updated / telemetry_updated / error / connection_changed) and the same
+request_* methods, so MainWindow holds it in self.robot_worker and every existing
+control path - jog, Cartesian jog, teaching playback, the leader relay, the recorder -
+drives the simulation without knowing it is one. It owns the physics (core/sim_robot.py)
+and runs it in real time on its own thread.
+
+SimCameraWorker is a drop-in for the camera workers: it renders the scene's fixed
+overhead camera from the simulator's latest state, in its own thread with its own
+GL context, so the Camera panel can show it and the Recorder can film it.
+
+Each generated scene is written to an XML file (core/sim_scene.py); the twin and the
+camera load that same file, and follow the simulator through snapshot().
+"""
+from __future__ import annotations
+
+import queue
+import threading
+import time
+
+import mujoco
+import numpy as np
+from PySide6.QtCore import QThread, Signal
+
+from .robot_profiles import RobotProfile
+from .sim_robot import SimRobot
+from .sim_scene import CAMERA_NAME, CAMERA_SIZE, OBJECT_GROUP, SceneInfo, build_scene, prune_scene_dir
+
+SIM_PORT = "sim"                 # what MainWindow passes as the "port" of a simulated follower
+SIM_CAMERA_SOURCE = "sim:top"    # the Camera panel's source id for the overhead sim camera
+
+POSITIONS_HZ = 60
+TELEMETRY_HZ = 10
+MAX_CATCH_UP_S = 0.1             # a stalled thread must not try to simulate a huge backlog at once
+
+
+class SimBus:
+    """The few things MainWindow reads from robot_worker.bus."""
+
+    def __init__(self, ranges: dict[str, tuple[float, float]]):
+        self._ranges = ranges
+        self.calibration: dict = {}
+
+    def deg_limits(self, name: str) -> tuple[float, float]:
+        return self._ranges.get(name, (-180.0, 180.0))
+
+
+class SimRobotWorker(QThread):
+    positions_updated = Signal(dict)
+    telemetry_updated = Signal(dict)
+    error = Signal(str)
+    connection_changed = Signal(bool)
+    scene_ready = Signal(object)        # SceneInfo, each time a scene is (re)built
+
+    def __init__(self, profile: RobotProfile, seed: int | None = None, object_count: int = 3, parent=None):
+        super().__init__(parent)
+        self.profile = profile
+        self.port = SIM_PORT
+        self.bus: SimBus | None = None
+        self.last_goals: dict[str, float] = {}
+        self._seed = seed
+        self._object_count = object_count
+        self._commands: queue.Queue = queue.Queue()
+        self._goals_lock = threading.Lock()
+        self._pending_goals: dict[str, float] = {}
+        self._snapshot_lock = threading.Lock()
+        self._snapshot: tuple[int, str, np.ndarray] | None = None
+        self._scene_id = 0
+        self.scene: SceneInfo | None = None
+        self._stop_requested = False
+
+    # -- thread-safe public API (call from the GUI thread) --------------------
+    def request_goal(self, name: str, degrees: float) -> None:
+        with self._goals_lock:
+            self._pending_goals[name] = degrees
+            self.last_goals[name] = degrees
+
+    def request_torque(self, enabled: bool, name: str | None = None) -> None:
+        self._commands.put(("torque", enabled))
+
+    def request_speed_percent(self, percent: float) -> None:
+        self._commands.put(("speed", float(percent)))
+
+    def request_range(self, name: str, lo: float, hi: float) -> None:
+        self._commands.put(("range", (name, float(lo), float(hi))))
+
+    def request_new_scene(self, seed: int | None = None) -> None:
+        self._commands.put(("scene", seed))
+
+    def snapshot(self) -> tuple[int, str, np.ndarray] | None:
+        """(scene id, scene XML path, full qpos) of the latest simulated state - robot AND
+        objects - for the twin and the camera to draw. None before the first scene."""
+        with self._snapshot_lock:
+            return self._snapshot
+
+    def stop(self) -> None:
+        self._stop_requested = True
+
+    # -- worker thread body ----------------------------------------------------
+    def _build(self, seed: int | None, keep_pose: dict[str, float] | None, torque: bool, speed: float):
+        model, info = build_scene(seed=seed, object_count=self._object_count)
+        prune_scene_dir()
+        robot = SimRobot(model, self.profile, home=keep_pose)
+        robot.set_speed_percent(speed)
+        robot.set_torque(torque)
+        self._scene_id += 1
+        self.scene = info
+        with self._goals_lock:
+            self._pending_goals.clear()
+            self.last_goals = robot.goals() if torque else {}
+        self.scene_ready.emit(info)
+        return robot
+
+    def _publish(self, robot: SimRobot) -> None:
+        with self._snapshot_lock:
+            self._snapshot = (self._scene_id, self.scene.xml_path, robot.qpos())
+
+    def run(self) -> None:
+        try:
+            robot = self._build(self._seed, None, torque=False, speed=30.0)
+        except Exception as exc:   # a broken model must not take the GUI with it
+            self.error.emit(f"simulation could not start: {exc}")
+            self.connection_changed.emit(False)
+            return
+        self.bus = SimBus(dict(robot.app_ranges))
+        self._publish(robot)
+        self.connection_changed.emit(True)
+
+        last = time.perf_counter()
+        next_positions = next_telemetry = last
+        while not self._stop_requested:
+            while True:
+                try:
+                    kind, value = self._commands.get_nowait()
+                except queue.Empty:
+                    break
+                if kind == "torque":
+                    robot.set_torque(value)
+                    if value:
+                        with self._goals_lock:
+                            self.last_goals = robot.goals()
+                elif kind == "speed":
+                    robot.set_speed_percent(value)
+                elif kind == "range":
+                    robot.set_range(*value)
+                    self.bus = SimBus(dict(robot.app_ranges))
+                elif kind == "scene":
+                    try:
+                        robot = self._build(value, robot.positions(), robot.torque_on, robot.speed_percent)
+                    except Exception as exc:
+                        self.error.emit(f"new scene failed: {exc}")
+            with self._goals_lock:
+                goals, self._pending_goals = self._pending_goals, {}
+            if goals and robot.torque_on:
+                robot.set_goals(goals)
+
+            now = time.perf_counter()
+            elapsed = min(MAX_CATCH_UP_S, now - last)
+            last = now
+            if elapsed > 0:
+                robot.step(elapsed)
+            self._publish(robot)
+
+            if now >= next_positions:
+                next_positions = now + 1.0 / POSITIONS_HZ
+                self.positions_updated.emit(robot.positions())
+            if now >= next_telemetry:
+                next_telemetry = now + 1.0 / TELEMETRY_HZ
+                self.telemetry_updated.emit(robot.telemetry())
+            time.sleep(0.002)
+
+        self.connection_changed.emit(False)
+
+
+class SimCameraWorker(QThread):
+    """The overhead camera of the running simulation, as a camera source."""
+
+    frame_ready = Signal(np.ndarray)   # RGB uint8 HxWx3
+    error = Signal(str)
+    started_ok = Signal()
+
+    def __init__(self, sim: SimRobotWorker, fps: int = 30, parent=None):
+        super().__init__(parent)
+        self.sim = sim
+        self.fps = fps
+        self._stop_requested = False
+
+    def stop(self) -> None:
+        self._stop_requested = True
+
+    def run(self) -> None:
+        model = data = renderer = None
+        option = mujoco.MjvOption()
+        mujoco.mjv_defaultOption(option)
+        option.geomgroup[3] = 0               # the robot's coarse collision hulls
+        option.geomgroup[OBJECT_GROUP] = 1    # the objects
+        scene_id = None
+        period = 1.0 / max(1, self.fps)
+        announced = False
+        try:
+            while not self._stop_requested:
+                t0 = time.perf_counter()
+                snap = self.sim.snapshot()
+                if snap is not None:
+                    sid, path, qpos = snap
+                    if sid != scene_id:
+                        if renderer is not None:
+                            renderer.close()
+                        model = mujoco.MjModel.from_xml_path(path)
+                        data = mujoco.MjData(model)
+                        width, height = CAMERA_SIZE
+                        renderer = mujoco.Renderer(model, height=height, width=width)
+                        scene_id = sid
+                    if qpos.shape[0] == model.nq:
+                        data.qpos[:] = qpos
+                        mujoco.mj_forward(model, data)
+                        renderer.update_scene(data, camera=CAMERA_NAME, scene_option=option)
+                        self.frame_ready.emit(renderer.render().copy())
+                        if not announced:
+                            self.started_ok.emit()
+                            announced = True
+                time.sleep(max(0.0, period - (time.perf_counter() - t0)))
+        except Exception as exc:
+            self.error.emit(f"simulation camera: {exc}")
+        finally:
+            if renderer is not None:
+                renderer.close()

@@ -47,6 +47,10 @@ class TwinWorker(QThread):
         # 0..1 fractions or None; the frame is "world"/"tool"/None.
         self._ghost_fractions: dict[str, float] | None = None
         self._frame_overlay: str | None = None
+        # A full qpos from a simulator running this same model (robot AND objects).
+        # When set it replaces the fraction mapping for the real pose, so the twin draws
+        # exactly what the physics holds - see MainWindow's simulation path.
+        self._raw_qpos = None
         # Passed straight through to DigitalTwin - None keeps its own
         # SO-101 default, so every pre-existing caller is unaffected. See
         # core/robot_profiles.py for where a non-default list comes from.
@@ -75,6 +79,10 @@ class TwinWorker(QThread):
         for why this, and not raw degrees, is what the twin actually wants."""
         with self._lock:
             self._fractions = dict(fractions)
+
+    def set_raw_qpos(self, qpos) -> None:
+        with self._lock:
+            self._raw_qpos = None if qpos is None else qpos.copy()
 
     def set_ghost(self, fractions: dict[str, float] | None) -> None:
         """Pose the translucent ghost arm (same 0..1 fractions as the real
@@ -156,6 +164,7 @@ class TwinWorker(QThread):
                 self._reset_camera_requested = False
                 ghost = self._ghost_fractions
                 frame_overlay = self._frame_overlay
+                raw_qpos = self._raw_qpos
 
             if size_request:
                 twin.resize(*size_request)
@@ -177,7 +186,8 @@ class TwinWorker(QThread):
                 self.neutral_pose_ready.emit(twin.render(overlays=False))
                 continue  # skip this cycle's regular frame - next loop iteration resumes it
 
-            twin.set_all_fractions(fractions)
+            if raw_qpos is None or not twin.set_qpos(raw_qpos):
+                twin.set_all_fractions(fractions)
             twin.set_ghost_fractions(ghost)
             twin.set_frame_overlay(frame_overlay)
             frame = twin.render()

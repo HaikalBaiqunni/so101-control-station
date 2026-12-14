@@ -14,6 +14,7 @@ import mujoco
 import numpy as np
 
 from .kinematics import Tcp, TcpSpec, resolve_tcp, tcp_pose
+from .sim_scene import OBJECT_GROUP
 
 JOINT_NAMES = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
 
@@ -78,6 +79,15 @@ class DigitalTwin:
         self.scene_option = mujoco.MjvOption()
         mujoco.mjv_defaultOption(self.scene_option)
         self.scene_option.geomgroup[3] = 0
+        # Group 4 holds the pickable objects of a simulated scene (core/sim_scene.py;
+        # MuJoCo hides groups 3-5 by default). The ghost leaves them out: it is a pose
+        # of the ARM, and a translucent copy of every object sitting exactly on top of
+        # the real one would only z-fight with it.
+        self.scene_option.geomgroup[OBJECT_GROUP] = 1
+        self.ghost_option = mujoco.MjvOption()
+        mujoco.mjv_defaultOption(self.ghost_option)
+        self.ghost_option.geomgroup[:] = self.scene_option.geomgroup
+        self.ghost_option.geomgroup[OBJECT_GROUP] = 0
         self._joint_qpos_adr: dict[str, int] = {}
         self._joint_range: dict[str, tuple[float, float]] = {}
         for name in self.joint_names:
@@ -185,6 +195,14 @@ class DigitalTwin:
         for name, deg in positions.items():
             self.set_joint_deg(name, deg)
 
+    def set_qpos(self, qpos: np.ndarray) -> bool:
+        """Take a complete state - every joint of the model, objects included - from a
+        simulator running this same model. False (and nothing changed) when it does not fit."""
+        if qpos is None or qpos.shape[0] != self.model.nq:
+            return False
+        self.data.qpos[:] = qpos
+        return True
+
     def set_all_fractions(self, fractions: dict[str, float]) -> None:
         for name, fraction in fractions.items():
             self.set_joint_fraction(name, fraction)
@@ -248,7 +266,7 @@ class DigitalTwin:
         # DYNAMIC only: the fixed base is identical in both poses, and drawing
         # it twice would just z-fight a translucent copy over the solid one.
         mujoco.mjv_addGeoms(
-            self.model, self.ghost_data, self.scene_option, mujoco.MjvPerturb(),
+            self.model, self.ghost_data, self.ghost_option, mujoco.MjvPerturb(),
             int(mujoco.mjtCatBit.mjCAT_DYNAMIC), scene,
         )
         for i in range(first, scene.ngeom):
