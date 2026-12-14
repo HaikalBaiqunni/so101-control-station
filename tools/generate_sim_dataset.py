@@ -60,7 +60,7 @@ def calibrate(out_dir: str | None):
 
 
 def generate(root: str, name: str, episodes: int, seed: int, threshold_mm: float, video: bool,
-             size: tuple[int, int], scene_dir: str | None = None, log=print) -> dict:
+             size: tuple[int, int], scene_dir: str | None = None, log=print, objects: int = 3) -> dict:
     calibration = calibrate(scene_dir)
     slope, intercept = calibration.fit()
     log(f"gauge calibrated: width = {intercept:.2f} {slope:+.4f} x reading "
@@ -76,7 +76,7 @@ def generate(root: str, name: str, episodes: int, seed: int, threshold_mm: float
     while kept < episodes:
         scene_seed = seed * 100_000 + attempt
         attempt += 1
-        model, info = build_scene(seed=scene_seed, out_dir=scene_dir)
+        model, info = build_scene(seed=scene_seed, object_count=objects, out_dir=scene_dir)
         targets = pickable_targets(info)
         if not targets:
             continue
@@ -113,7 +113,7 @@ def generate(root: str, name: str, episodes: int, seed: int, threshold_mm: float
     summary = {"dataset": dataset.path, "episodes": kept, "failed": failed,
                "sorted_differently_from_truth": wrong_bin, "seconds": round(time.perf_counter() - started, 1)}
     with open(os.path.join(dataset.path, "generation.json"), "w", encoding="utf-8") as f:
-        json.dump({**summary, "seed": seed, "threshold_mm": threshold_mm,
+        json.dump({**summary, "seed": seed, "threshold_mm": threshold_mm, "objects_per_scene": objects,
                    "gauge_calibration": calibration.to_dict()}, f, indent=2)
     return summary
 
@@ -126,11 +126,14 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--threshold-mm", type=float, default=SIZE_THRESHOLD_MM)
     parser.add_argument("--size", default="320x240", help="camera resolution, WxH")
+    parser.add_argument("--objects", type=int, default=3,
+                        help="objects per scene. 1 = nothing to choose between (for ACT, which takes no language "
+                             "instruction); 3 = the instruction names one (for a language-conditioned VLA)")
     parser.add_argument("--no-video", action="store_true", help="no rendering: state, action and labels only")
     args = parser.parse_args()
     width, height = (int(v) for v in args.size.lower().split("x"))
     summary = generate(args.root, args.name, args.episodes, args.seed, args.threshold_mm,
-                       not args.no_video, (width, height))
+                       not args.no_video, (width, height), objects=args.objects)
     print(json.dumps(summary, indent=2))
     return 0 if summary["episodes"] else 1
 
