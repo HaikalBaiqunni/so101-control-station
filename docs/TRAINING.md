@@ -28,8 +28,16 @@ machine (2026-12-14) in a separate conda env cloned from the GUI env: torch 2.14
 
 **Laptops with two GPUs (Windows):** MuJoCo renders with whatever GPU Windows gives `python.exe`, by default the
 integrated one. On the office laptop that was the Intel iGPU: about 80 ms per frame, so the generator took ~78 s
-per episode instead of ~7 s (profiled: `mjr_render` + `mjr_readPixels` were 97% of the time; physics ~2 s). Fix:
-Windows Settings > System > Display > Graphics, add the env's `python.exe`, set it to High performance.
+per episode instead of ~7 s (profiled: `mjr_render` + `mjr_readPixels` were 97% of the time; physics ~2 s).
+Setting `python.exe` to High performance in Windows Settings > Display > Graphics did **not** change it there. What
+worked is NVIDIA's Optimus override, set in the shell before running the generator or the evaluation:
+
+```powershell
+$env:SHIM_MCCOMPAT = "0x800000001"
+```
+
+With it the renderer reports `NVIDIA GeForce RTX 4090 Laptop GPU` and one episode takes 2.5 s instead of 73 s,
+with identical output for the same seed.
 Rendering the cameras needs OpenGL, so run the generator and the evaluation on a machine with a display or a
 GPU driver, not on a bare CI runner. On Windows, `torchcodec` may fail to load; LeRobot then falls back to PyAV
 by itself - the message is harmless.
