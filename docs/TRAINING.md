@@ -6,16 +6,19 @@ up on another machine (e.g. the office RTX 4090 laptop). Nothing here touches th
 The task: *measure the width of the object and sort it - under 40 mm into the blue bin, otherwise into the orange
 bin.* A scripted expert (`core/sim_expert.py`) demonstrates it; the policy learns from those demonstrations.
 
-> **Status:** steps 1, 2 and 4's code are tested (the policy runner by replaying expert actions; the export loads
-> back in LeRobot). **The `lerobot-train` command in step 3 and a real trained policy have not been run yet** -
-> check the flags against `lerobot-train --help` for your LeRobot version, and expect to adjust.
+> **Status:** steps 1 and 2 were run end to end (100 episodes generated and exported, loads back in LeRobot);
+> step 4's runner is tested by replaying expert actions. **Training itself has not been run yet** - the first
+> attempt stopped for a missing package (now in step 0), so the flags in step 3 are untested. Check them
+> against `lerobot-train --help` for your LeRobot version, and expect to adjust.
 
 ## 0. Setup (once)
 
 ```powershell
 pip install -r requirements.txt
-pip install "lerobot[dataset]"
+pip install "lerobot[dataset]" "lerobot[training]"
 ```
+
+`lerobot[training]` (it brings `accelerate`) is only needed to train; `lerobot-train` stops at start-up without it.
 
 LeRobot needs a CUDA build of PyTorch to use the GPU (`python -c "import torch; print(torch.cuda.is_available())"`).
 Rendering the cameras needs OpenGL, so run the generator and the evaluation on a machine with a display or a
@@ -41,7 +44,7 @@ language-conditioned policy such as SmolVLA. Failed episodes are dropped and cou
 python tools/export_lerobot.py recordings/sim-sort-1obj --repo-id local/sim-sort-1obj --root outputs/lerobot/sim-sort-1obj
 ```
 
-Result: 100 episodes, ~48k frames at 30 fps, observations `state` (7), images `top` and `wrist` (240 x 320),
+Result (checked): 100 episodes, 50,263 frames at 30 fps, observations `state` (7), images `top` and `wrist` (240 x 320),
 action (7), and the instruction as the task.
 
 ## 3. Train ACT
