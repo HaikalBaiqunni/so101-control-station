@@ -68,8 +68,10 @@ laptop GPU, 1.5 GB of GPU memory, loss 40 -> 5.3, checkpoint written and loaded 
 - `--wandb.enable` no longer exists in 0.7.1 (logging moved to `--trackio.*`, off by default): leave it out.
 - **Windows:** after saving a checkpoint LeRobot links `checkpoints/last` with a symlink, which needs Developer Mode
   (Settings > System > For developers) or an administrator shell. Without it the run stops with
-  `WinError 1314` right after the first checkpoint - the checkpoint itself is saved. Turn Developer Mode on before a
-  long run, or set `--save_freq` equal to `--steps`. Without `last`, point step 4 at `checkpoints/<step>/...`.
+  `WinError 1314` right after the first checkpoint - the checkpoint itself is saved. Where Developer Mode is locked
+  (company laptops), run `python tools/lerobot_train_win.py` with the same arguments instead of `lerobot-train`: it
+  keeps the symlink where allowed and otherwise copies the checkpoint to `checkpoints/last` (tested: two
+  checkpoints, `last` written, run exits cleanly).
 
 Sizing: on a 4 GB GTX 1650 keep `--batch_size` at 8 or below; on a 16 GB RTX 4090 laptop use 32 or more and raise
 `--num_workers`. Checkpoints land in `outputs/train/act-sort/checkpoints/<step>/pretrained_model`. Resume with
