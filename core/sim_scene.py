@@ -309,17 +309,32 @@ def build_spec(objects: list[SceneObject], robot_xml: str = REBOT_XML) -> mujoco
     return spec
 
 
+def reference_blocks(widths_mm=(15.0, 30.0, 50.0, 70.0), height_mm: float = 30.0) -> list[SceneObject]:
+    """Grey boxes of exactly known width on a grid in the pick region: the simulator's gauge
+    blocks, for calibrating the gripper gauge the way it is done with real ones."""
+    spots = [(0.22, 0.08), (0.22, -0.08), (0.33, 0.08), (0.33, -0.08), (0.275, 0.0)]
+    if len(widths_mm) > len(spots):
+        raise ValueError(f"at most {len(spots)} reference blocks fit the pick region")
+    return [
+        SceneObject(name=f"block_{i}", shape="box", length_mm=max(40.0, w + 10.0), width_mm=float(w),
+                    height_mm=height_mm, x=x, y=y, yaw_deg=0.0, rgba=(0.6, 0.6, 0.62, 1.0))
+        for i, (w, (x, y)) in enumerate(zip(widths_mm, spots, strict=False))
+    ]
+
+
 def build_scene(seed: int | None = None, object_count: int = 3, out_dir: str | None = None,
-                robot_xml: str = REBOT_XML) -> tuple[mujoco.MjModel, SceneInfo]:
+                robot_xml: str = REBOT_XML, objects: list[SceneObject] | None = None
+                ) -> tuple[mujoco.MjModel, SceneInfo]:
     """Randomise a scene and write it to `out_dir` (default: a temp folder) twice: in full for
     rendering, and without visuals for physics and kinematics. Returns the compiled physics
     model (the full one is never compiled here: only something that renders needs it).
 
-    The same seed always gives the same scene."""
+    The same seed always gives the same scene. `objects`, if given, are placed instead of
+    random ones (e.g. reference_blocks())."""
     if seed is None:
         seed = int(time.time_ns() % 1_000_000)
-    rng = np.random.default_rng(seed)
-    objects = random_objects(rng, object_count)
+    if objects is None:
+        objects = random_objects(np.random.default_rng(seed), object_count)
     spec = build_spec(objects, robot_xml)
     out_dir = out_dir or default_scene_dir()
     os.makedirs(out_dir, exist_ok=True)

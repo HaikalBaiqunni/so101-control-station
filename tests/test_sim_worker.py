@@ -206,6 +206,24 @@ class TestAppFlow:
         remembered = win._load_settings().get("mjcf_path_by_profile", {}).get("rebot_b601_dm", "")
         assert "b601_scene_" not in remembered
 
+    def test_measure_from_camera_against_the_scene(self, qapp, win):
+        measure = win.gripper_gauge_panel.camera_measure
+        assert not measure.measure_btn.isEnabled()            # no depth camera without the simulation
+        win.connection_panel.sim_switch.setChecked(True)
+        win.connection_panel.connect_btn.click()
+        assert wait_for(qapp, lambda: win._follower_connected and measure.measure_btn.isEnabled())
+        assert wait_for(qapp, lambda: win.robot_worker.snapshot() is not None)
+        measure.measure_btn.click()
+        rows = measure.table.rowCount()
+        assert rows == len(win._sim_info.objects)
+        for row in range(rows):
+            error_mm = float(measure.table.item(row, 5).text().split()[0])
+            assert error_mm < 3.0
+        assert measure.image_label.pixmap() is not None and not measure.image_label.pixmap().isNull()
+        win.connection_panel.connect_btn.click()              # Disconnect
+        assert wait_for(qapp, lambda: win.robot_worker is None)
+        assert not measure.measure_btn.isEnabled()
+
     def test_the_sim_camera_refuses_without_a_simulation(self, qapp, win):
         win._on_camera_start(SIM_CAMERA_SOURCE, 0)
         assert win.camera_worker is None
