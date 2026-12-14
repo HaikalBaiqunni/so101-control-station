@@ -27,10 +27,20 @@ from PySide6.QtCore import QThread, Signal
 
 from .robot_profiles import RobotProfile
 from .sim_robot import SimRobot
-from .sim_scene import CAMERA_NAME, CAMERA_SIZE, OBJECT_GROUP, SceneInfo, build_scene, prune_scene_dir
+from .sim_scene import (
+    CAMERA_NAME,
+    CAMERA_SIZE,
+    OBJECT_GROUP,
+    WRIST_CAMERA_NAME,
+    SceneInfo,
+    build_scene,
+    prune_scene_dir,
+)
 
 SIM_PORT = "sim"                 # what MainWindow passes as the "port" of a simulated follower
 SIM_CAMERA_SOURCE = "sim:top"    # the Camera panel's source id for the overhead sim camera
+SIM_WRIST_CAMERA_SOURCE = "sim:wrist"
+SIM_CAMERA_SOURCES = {SIM_CAMERA_SOURCE: CAMERA_NAME, SIM_WRIST_CAMERA_SOURCE: WRIST_CAMERA_NAME}
 
 POSITIONS_HZ = 60
 TELEMETRY_HZ = 10
@@ -176,15 +186,16 @@ class SimRobotWorker(QThread):
 
 
 class SimCameraWorker(QThread):
-    """The overhead camera of the running simulation, as a camera source."""
+    """A camera of the running simulation (the overhead one by default, or the wrist's), as a camera source."""
 
     frame_ready = Signal(np.ndarray)   # RGB uint8 HxWx3
     error = Signal(str)
     started_ok = Signal()
 
-    def __init__(self, sim: SimRobotWorker, fps: int = 30, parent=None):
+    def __init__(self, sim: SimRobotWorker, fps: int = 30, parent=None, camera: str = CAMERA_NAME):
         super().__init__(parent)
         self.sim = sim
+        self.camera = camera
         self.fps = fps
         self._stop_requested = False
 
@@ -217,7 +228,7 @@ class SimCameraWorker(QThread):
                     if qpos.shape[0] == model.nq:
                         data.qpos[:] = qpos
                         mujoco.mj_forward(model, data)
-                        renderer.update_scene(data, camera=CAMERA_NAME, scene_option=option)
+                        renderer.update_scene(data, camera=self.camera, scene_option=option)
                         self.frame_ready.emit(renderer.render().copy())
                         if not announced:
                             self.started_ok.emit()

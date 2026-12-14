@@ -8,6 +8,10 @@ that the GUI can write without pyarrow or a video toolchain:
     <root>/<dataset>/episode_000007/data.npz   state (T x J), action (T x J), timestamp (T)
     <root>/<dataset>/episode_000007/<cam>.mp4  one video per camera (optional)
 
+A dataset has one main camera (`camera_key`, what the GUI's Recorder films) and, optionally,
+more (`extra_camera_keys` - e.g. the simulator's wrist camera). An episode's meta.json may
+also carry free-form `labels` (e.g. the object's true and measured size).
+
 `tools/export_lerobot.py` turns that into a real LeRobotDataset (v3) with LeRobot's own
 writer, so the on-disk format never has to be re-implemented here.
 
@@ -68,8 +72,10 @@ class Dataset:
     """A folder of episodes. Cheap to construct; reads the disk when asked."""
 
     def __init__(self, root: str, name: str, joint_names: list[str], fps: int = DEFAULT_FPS,
-                 camera_key: str | None = DEFAULT_CAMERA_KEY, robot_type: str = ""):
+                 camera_key: str | None = DEFAULT_CAMERA_KEY, robot_type: str = "",
+                 extra_camera_keys: tuple[str, ...] = ()):
         self.name = safe_dataset_name(name)
+        self.extra_camera_keys = list(extra_camera_keys)
         self.path = os.path.join(root, self.name)
         self.joint_names = list(joint_names)
         self.fps = int(fps)
@@ -82,11 +88,14 @@ class Dataset:
         meta_path = os.path.join(self.path, "dataset.json")
         meta = {"fps": self.fps, "joint_names": self.joint_names,
                 "camera_key": self.camera_key, "robot_type": self.robot_type}
+        if self.extra_camera_keys:
+            meta["extra_camera_keys"] = self.extra_camera_keys
         if os.path.exists(meta_path):
             with open(meta_path, encoding="utf-8") as f:
                 old = json.load(f)
             if (old.get("joint_names") != self.joint_names or old.get("fps") != self.fps
-                    or old.get("camera_key") != self.camera_key):
+                    or old.get("camera_key") != self.camera_key
+                    or old.get("extra_camera_keys", []) != self.extra_camera_keys):
                 raise ValueError(
                     f"Dataset '{self.name}' was recorded with joints {old.get('joint_names')}, "
                     f"{old.get('fps')} fps and camera '{old.get('camera_key')}' - every episode of a "
@@ -152,6 +161,7 @@ class EpisodeRecorder:
         self._frame_size: tuple[int, int] | None = None
         self._task = ""
         self._t0 = 0.0
+        self._extra: dict[str, list] = {}      # key -> [writer, size, last frame, path]
 
     @property
     def frames(self) -> int:
@@ -185,7 +195,8 @@ class EpisodeRecorder:
         return self._index
 
     def add_sample(self, state: dict[str, float], action: dict[str, float],
-                   frame: np.ndarray | None = None, frame_id: int | None = None) -> None:
+                   frame: np.ndarray | None = None, frame_id: int | None = None,
+                   extra_frames: dict[str, np.ndarray] | None = None) -> None:
         """One tick. `frame` is an RGB uint8 image; `frame_id` identifies it (e.g. a counter) so a
         tick that finds the same frame as the last one is counted as a dropped (repeated) frame."""
         if not self.recording:
@@ -194,6 +205,8 @@ class EpisodeRecorder:
         self._state.append([float(state.get(n, 0.0)) for n in names])
         self._action.append([float(action.get(n, state.get(n, 0.0))) for n in names])
         self._times.append(len(self._times) / self.dataset.fps)
+        for key in self.dataset.extra_camera_keys:
+            self._write_extra(key, (extra_frames or {}).get(key))
         if self.dataset.camera_key is None:
             return
         if frame is None or (frame_id is not None and frame_id == self._last_frame_id):
@@ -221,13 +234,38 @@ class EpisodeRecorder:
         self._last_image = frame
         self._writer.write(cv2.cvtColor(np.ascontiguousarray(frame), cv2.COLOR_RGB2BGR))
 
+    def _write_extra(self, key: str, frame: np.ndarray | None) -> None:
+        """An extra camera's frame; a missing one repeats the last, so every video stays in step."""
+        import cv2
+
+        slot = self._extra.get(key)
+        if frame is None:
+            if slot is None or slot[2] is None:
+                return
+            frame = slot[2]
+        if slot is None:
+            height, width = frame.shape[:2]
+            path = os.path.join(self.dataset.episode_path(self._index), f"{key}.mp4")
+            writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), self.dataset.fps, (width, height))
+            if not writer.isOpened():
+                raise RuntimeError("could not open the video writer (is the disk full / path writable?)")
+            slot = self._extra[key] = [writer, (width, height), None, path]
+        if (frame.shape[1], frame.shape[0]) != slot[1]:
+            frame = cv2.resize(frame, slot[1])
+        slot[2] = frame
+        slot[0].write(cv2.cvtColor(np.ascontiguousarray(frame), cv2.COLOR_RGB2BGR))
+
     def _close_video(self) -> None:
         if self._writer is not None:
             self._writer.release()
             self._writer = None
+        for slot in self._extra.values():
+            if slot[0] is not None:
+                slot[0].release()
+                slot[0] = None
 
-    def finish(self) -> EpisodeInfo:
-        """Stop and write the episode to disk."""
+    def finish(self, labels: dict | None = None) -> EpisodeInfo:
+        """Stop and write the episode to disk; `labels` (JSON-able) go into its meta.json."""
         if not self.recording:
             raise RuntimeError("not recording")
         self.recording = False
@@ -240,10 +278,15 @@ class EpisodeRecorder:
                  timestamp=np.asarray(self._times, dtype=np.float32))
         info = EpisodeInfo(self._index, self._task, self.frames, self._dropped, self.elapsed_s,
                            episode_status(self.frames, self._dropped, d.fps))
+        meta = {"task": info.task, "frames": info.frames, "dropped_frames": info.dropped_frames,
+                "duration_s": info.duration_s, "status": info.status,
+                "video": f"{d.camera_key}.mp4" if self._video_path else None}
+        if self._extra:
+            meta["extra_videos"] = {key: f"{key}.mp4" for key in self._extra}
+        if labels:
+            meta["labels"] = labels
         with open(os.path.join(folder, "meta.json"), "w", encoding="utf-8") as f:
-            json.dump({"task": info.task, "frames": info.frames, "dropped_frames": info.dropped_frames,
-                       "duration_s": info.duration_s, "status": info.status,
-                       "video": f"{d.camera_key}.mp4" if self._video_path else None}, f, indent=2)
+            json.dump(meta, f, indent=2)
         self._reset_buffers()
         return info
 

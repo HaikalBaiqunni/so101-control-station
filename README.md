@@ -333,8 +333,9 @@ the real arm. On the Connection card, turn on **Simulation (MuJoCo, no hardware)
 - **A workcell to pick in.** A table, three objects of random shape (boxes, cylinders), size and colour, and two
   bins. **New scene** re-randomises the objects and keeps the arm's pose. The card lists each object's true size
   (length x width x height, mm) - the ground truth a measurement can be checked against.
-- **An overhead camera.** In the Camera panel pick **Simulation - top camera**: a fixed camera 70 cm above the table
-  looking straight down. Started in the first camera, it is what the Recorder films.
+- **An overhead camera and a wrist camera.** In the Camera panel pick **Simulation - top camera** (fixed, 70 cm
+  above the table, looking straight down) or **Simulation - wrist camera** (on the gripper, looking between the
+  fingers). Started in the first camera, it is what the Recorder films.
 - **Real physics, not a preview.** Objects rest, slide and are grasped. A scripted top-down grasp lifts every object
   of several random scenes in the test suite.
 - **Measuring sizes in mm.** In **Measure**, *Size from camera* measures every object on the table from the overhead
@@ -355,6 +356,32 @@ How accurate, checked against ground truth (90 objects in 30 random scenes, 640 
 The gripper gauge is the app's own (`core/gripper_gauge.py`) driven against the physics by `core/sim_skills.py`,
 calibrated the way you would with real gauge blocks. The simulator flatters both: real depth noise, reflections and
 real gripper compliance will make the real numbers worse - which is why the table is there to compare against.
+
+### Demonstrations for ACT / VLA training: measure and sort
+
+`tools/generate_sim_dataset.py` runs a scripted expert (`core/sim_expert.py`) that does a small metrology task the way
+a careful operator would, and records it as training episodes:
+
+> *Measure the width of the green cylinder and sort it: under 40 mm into the blue bin, otherwise into the orange bin.*
+
+1. **Look** - the overhead depth camera finds the object and a rough size.
+2. **Reach** - above the object, jaws across its width, opened to the rough width + 15 mm.
+3. **Gauge** - straight down; the gripper gauge closes gently until the jaws stop: the precise width.
+4. **Grip, sort** - squeeze, lift over the bin walls, carry to the bin the *measured* width calls for, release.
+5. **Home** - back to the camera-clear pose.
+
+```
+python tools/generate_sim_dataset.py --episodes 50 --name sim-measure-sort
+python tools/export_lerobot.py recordings/sim-measure-sort --repo-id local/sim-measure-sort
+```
+
+Episodes are in the Recorder's format (30 fps, state = joint angles, action = commanded goals, `top` and `wrist`
+videos at 320 x 240), so the existing exporter turns them into a LeRobotDataset (`pip install "lerobot[dataset]"`).
+Each episode's `meta.json` also carries labels: the object's true size, the camera's and the gauge's measurement,
+the bin chosen and the bin the true width calls for. While the gripper holds the object its reading *is* the width,
+so a policy sees the measurement in its own state. About 9 s of compute per 15-20 s episode with video; the gauge is
+calibrated once on simulated reference blocks first. An object within a few tenths of a millimetre of the threshold
+can be sorted differently from its true width - the labels record when that happens.
 
 What is simulated and what is not:
 

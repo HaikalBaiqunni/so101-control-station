@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Scripted measure-and-sort expert and a dataset generator** for ACT / VLA training in the simulator
+  (`core/sim_expert.py`, `tools/generate_sim_dataset.py`): one object per episode named by colour and shape,
+  measured by the depth camera then the gripper gauge, sorted into a bin by the measured width; smooth
+  minimum-jerk and straight-line motions; episodes in the Recorder's format with measurement labels.
+- **A wrist camera on the simulated B601-DM** (*Simulation - wrist camera* in the Camera panel).
+- The Recorder's dataset format takes **extra cameras** (`extra_camera_keys`) and per-episode **labels**;
+  `tools/export_lerobot.py` exports the extra cameras too. Existing datasets are unchanged.
 - **Object sizes in mm from an overhead depth camera** (Measure task: *Size from camera*, in Simulation mode for
   now). `core/measure.py` finds the table plane (RANSAC + least-squares refit), segments what stands on it (skipping
   objects cut off by the image edge and hollow ones such as bins), and measures each object's footprint rectangle

@@ -67,6 +67,13 @@ CAMERA_POS = (0.25, 0.0, 0.70)
 CAMERA_QUAT = (math.cos(-math.pi / 4), 0.0, 0.0, math.sin(-math.pi / 4))
 CAMERA_FOVY_DEG = 50.0
 CAMERA_SIZE = (640, 480)
+# A camera on the wrist, looking along the approach between the fingers - what an ACT / VLA
+# policy needs for the last centimetres of a grasp, which the top camera sees poorly.
+# Offsets in the grasp frame (x = approach, y = jaw axis, z = across): behind the pads and
+# off to the side, tilted back toward the grasp point.
+WRIST_CAMERA_NAME = "wrist"
+WRIST_CAMERA_OFFSET = (-0.10, 0.0, 0.09)
+WRIST_CAMERA_FOVY_DEG = 70.0
 
 # -- what to pick and where to put it ------------------------------------------------
 PICK_REGION = ((0.20, 0.36), (-0.14, 0.14))   # (x range, y range) in metres, object centres
@@ -228,6 +235,21 @@ def _fix_gripper(spec: mujoco.MjSpec) -> None:
         name=GRASP_SITE, pos=list(np.array(finger.pos, dtype=float) + offset), quat=list(finger.quat),
         size=[0.004], rgba=[1, 0, 0, 0.0],
     )
+    # the wrist camera: looks at the grasp point from WRIST_CAMERA_OFFSET (grasp frame), image x
+    # along the jaw axis
+    site_rot = rot.reshape(3, 3)
+    site_pos = np.array(finger.pos, dtype=float) + offset
+    cam_pos = site_pos + site_rot @ np.array(WRIST_CAMERA_OFFSET)
+    forward = site_pos + site_rot @ np.array([0.03, 0.0, 0.0]) - cam_pos
+    forward /= np.linalg.norm(forward)
+    x_axis = site_rot[:, 1] - forward * (forward @ site_rot[:, 1])
+    x_axis /= np.linalg.norm(x_axis)
+    z_axis = -forward                                   # MuJoCo cameras look along their -z
+    y_axis = np.cross(z_axis, x_axis)
+    cam_quat = np.zeros(4)
+    mujoco.mju_mat2Quat(cam_quat, np.column_stack([x_axis, y_axis, z_axis]).reshape(-1))
+    spec.body("link6").add_camera(name=WRIST_CAMERA_NAME, pos=list(cam_pos), quat=list(cam_quat),
+                                  fovy=WRIST_CAMERA_FOVY_DEG)
 
 
 def _add_table(spec: mujoco.MjSpec) -> None:
