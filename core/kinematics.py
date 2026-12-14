@@ -38,6 +38,8 @@ from dataclasses import dataclass, field
 import mujoco
 import numpy as np
 
+from .mjcf import load_without_visuals
+
 AXES = ("x", "y", "z", "rx", "ry", "rz")
 FRAMES = ("world", "tool")
 
@@ -166,7 +168,9 @@ class KinematicChain:
         damping: float = DEFAULT_DAMPING,
         max_joint_rate_deg_s: float = DEFAULT_MAX_JOINT_RATE_DEG_S,
     ):
-        self.model = mujoco.MjModel.from_xml_path(mjcf_path)
+        # Without the visual meshes: identical kinematics, a fraction of the memory (the
+        # bundled B601-DM model is ~160 MB with them - see core.mjcf.strip_visuals).
+        self.model = load_without_visuals(mjcf_path)
         self.data = mujoco.MjData(self.model)
         self.damping = damping
         self.max_joint_rate = math.radians(max_joint_rate_deg_s)

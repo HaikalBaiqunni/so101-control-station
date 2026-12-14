@@ -39,6 +39,8 @@ from dataclasses import asdict, dataclass, field
 import mujoco
 import numpy as np
 
+from .mjcf import strip_visuals
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 REBOT_XML = os.path.join(os.path.dirname(_HERE), "models", "rebot_b601_dm", "rebot_b601_dm.xml")
 
@@ -117,12 +119,13 @@ class SceneObject:
 @dataclass
 class SceneInfo:
     seed: int
-    xml_path: str
+    xml_path: str              # the full scene, with visual meshes: what the twin and the camera render
+    physics_xml_path: str = ""  # the same scene without them: what physics and kinematics load
     objects: list[SceneObject] = field(default_factory=list)
     bins: list[tuple[float, float]] = field(default_factory=list)
 
     def to_dict(self) -> dict:
-        return {"seed": self.seed, "xml_path": self.xml_path,
+        return {"seed": self.seed, "xml_path": self.xml_path, "physics_xml_path": self.physics_xml_path,
                 "objects": [asdict(o) for o in self.objects], "bins": [list(b) for b in self.bins]}
 
     def describe(self) -> str:
@@ -308,7 +311,9 @@ def build_spec(objects: list[SceneObject], robot_xml: str = REBOT_XML) -> mujoco
 
 def build_scene(seed: int | None = None, object_count: int = 3, out_dir: str | None = None,
                 robot_xml: str = REBOT_XML) -> tuple[mujoco.MjModel, SceneInfo]:
-    """Randomise a scene, compile it and write it to `out_dir` (default: a temp folder).
+    """Randomise a scene and write it to `out_dir` (default: a temp folder) twice: in full for
+    rendering, and without visuals for physics and kinematics. Returns the compiled physics
+    model (the full one is never compiled here: only something that renders needs it).
 
     The same seed always gives the same scene."""
     if seed is None:
@@ -316,27 +321,34 @@ def build_scene(seed: int | None = None, object_count: int = 3, out_dir: str | N
     rng = np.random.default_rng(seed)
     objects = random_objects(rng, object_count)
     spec = build_spec(objects, robot_xml)
-    model = spec.compile()
     out_dir = out_dir or default_scene_dir()
     os.makedirs(out_dir, exist_ok=True)
-    path = os.path.join(out_dir, f"b601_scene_{seed}_{time.time_ns() % 1_000_000_000}.xml")
+    stem = os.path.join(out_dir, f"b601_scene_{seed}_{time.time_ns() % 1_000_000_000}")
+    path, physics_path = stem + ".xml", stem + "_physics.xml"
     with open(path, "w", encoding="utf-8") as f:
         f.write(spec.to_xml())
-    return model, SceneInfo(seed=seed, xml_path=path, objects=objects, bins=list(BIN_CENTERS))
+    strip_visuals(spec)
+    model = spec.compile()
+    with open(physics_path, "w", encoding="utf-8") as f:
+        f.write(spec.to_xml())
+    return model, SceneInfo(seed=seed, xml_path=path, physics_xml_path=physics_path,
+                            objects=objects, bins=list(BIN_CENTERS))
 
 
 def prune_scene_dir(out_dir: str | None = None, keep: int = 8) -> None:
-    """Delete all but the newest `keep` generated scene files."""
+    """Delete all but the newest `keep` generated scenes (each is a full + a physics file)."""
     out_dir = out_dir or default_scene_dir()
     try:
         files = sorted(
-            (os.path.join(out_dir, f) for f in os.listdir(out_dir) if f.startswith("b601_scene_")),
+            (os.path.join(out_dir, f) for f in os.listdir(out_dir)
+             if f.startswith("b601_scene_") and not f.endswith("_physics.xml")),
             key=os.path.getmtime,
         )
     except OSError:
         return
     for path in files[:-keep] if keep else files:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+        for victim in (path, path[:-4] + "_physics.xml"):
+            try:
+                os.remove(victim)
+            except OSError:
+                pass

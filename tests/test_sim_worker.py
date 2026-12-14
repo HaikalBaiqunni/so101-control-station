@@ -7,6 +7,7 @@ overhead camera needs GL, so only its listing is checked.
 """
 from __future__ import annotations
 
+import gc
 import time
 
 import pytest
@@ -139,6 +140,13 @@ def win(qapp, tmp_path, monkeypatch):
         w._on_disconnect()
     w.close()
     pump(qapp, 0.3)
+    # Release the window and the models it holds now, not whenever Qt and the GC get round to
+    # it: every window here loads the B601-DM, and leaving them alive across the module added
+    # ~300 MB per test - enough, on top of the rest of the suite, to run a CI runner out of memory.
+    w.deleteLater()
+    pump(qapp, 0.1)
+    del w
+    gc.collect()
 
 
 def camera_sources(win):
@@ -210,3 +218,46 @@ class TestAppFlow:
         win.robot_combo.setCurrentIndex(win.robot_combo.findData("so101"))
         assert wait_for(qapp, lambda: win.robot_worker is None)
         assert SIM_CAMERA_SOURCE not in camera_sources(win)
+
+
+# --------------------------------------------------------------------------- window lifecycle
+def test_a_closed_window_is_freed_after_a_simulation_session(qapp, tmp_path, monkeypatch):
+    """Lambdas capturing self, held by a worker's (C++) connection, used to keep every closed
+    window alive with its models (~90 MB each for the B601-DM) - enough over the suite to run a
+    CI runner out of memory."""
+    import weakref
+
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    monkeypatch.chdir(tmp_path)
+    w = mw.MainWindow()
+    w.robot_combo.setCurrentIndex(w.robot_combo.findData("rebot_b601_dm"))
+    w.connection_panel.sim_switch.setChecked(True)
+    w.connection_panel.connect_btn.click()
+    assert wait_for(qapp, lambda win=w: win._follower_connected)
+    w._on_disconnect()
+    pump(qapp, 0.5)
+    w.close()
+    pump(qapp, 0.3)
+    ref = weakref.ref(w)
+    w.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    del w
+    gc.collect()
+    assert ref() is None
+
+
+def test_the_twin_loads_again_after_a_failed_load(qapp, tmp_path, monkeypatch):
+    """A worker whose model failed to load has already finished; waiting for its `finished`
+    before starting the next one meant the next twin never started."""
+    monkeypatch.chdir(tmp_path)
+    w = mw.MainWindow()
+    try:
+        w._on_twin_load(str(tmp_path / "missing.xml"), remember=False)
+        first = w.twin_worker
+        assert wait_for(qapp, lambda: first.isFinished())
+        w._on_twin_load(str(tmp_path / "also_missing.xml"), remember=False)
+        assert w.twin_worker is not None and w.twin_worker is not first
+    finally:
+        w.close()
+        pump(qapp, 0.3)

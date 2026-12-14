@@ -149,7 +149,7 @@ class TestPickAndLift:
         robot = SimRobot(model, PROFILE)
         robot.set_torque(True)
         robot.set_speed_percent(60)
-        picker = _Picker(robot, info.xml_path)
+        picker = _Picker(robot, info.physics_xml_path)
         for obj in info.objects:
             robot.reset(robot.positions())               # every object starts from where the scene put it
             rot = _down(math.radians(obj.yaw_deg + 90.0))  # close across the short side W

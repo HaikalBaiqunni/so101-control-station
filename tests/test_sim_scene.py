@@ -64,11 +64,21 @@ class TestRandomObjects:
 
 
 class TestScene:
-    def test_written_xml_reloads_into_the_same_model(self, scene):
+    def test_both_written_xmls_reload_with_the_same_state_layout(self, scene):
         model, info = scene
-        reloaded = mujoco.MjModel.from_xml_path(info.xml_path)
-        assert (reloaded.nq, reloaded.nbody, reloaded.ngeom, reloaded.ncam) == (
+        physics = mujoco.MjModel.from_xml_path(info.physics_xml_path)
+        assert (physics.nq, physics.nbody, physics.ngeom, physics.ncam) == (
             model.nq, model.nbody, model.ngeom, model.ncam)
+        full = mujoco.MjModel.from_xml_path(info.xml_path)
+        # the twin takes the simulator's qpos as-is, so the layouts must match exactly
+        assert (full.nq, full.nbody, full.ncam, full.nsite) == (model.nq, model.nbody, model.ncam, model.nsite)
+        assert full.ngeom > model.ngeom                     # the full one keeps the visual meshes
+        assert full.body_mass == pytest.approx(model.body_mass)
+
+    def test_the_physics_model_has_no_visual_only_geoms(self, scene):
+        model, _ = scene
+        for g in range(model.ngeom):
+            assert model.geom_contype[g] or model.geom_conaffinity[g] or model.geom_group[g] == 3                 or model.geom_bodyid[g] == 0, mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, g)
 
     def test_ground_truth_matches_the_geoms(self, scene):
         model, info = scene
@@ -172,4 +182,6 @@ def test_prune_keeps_only_the_newest(tmp_path):
     for seed in range(4):
         build_scene(seed=seed, out_dir=str(tmp_path))
     prune_scene_dir(str(tmp_path), keep=2)
-    assert len([f for f in tmp_path.iterdir() if f.name.startswith("b601_scene_")]) == 2
+    names = sorted(f.name for f in tmp_path.iterdir())
+    assert len(names) == 4                                   # two scenes, each full + physics
+    assert sum(n.endswith("_physics.xml") for n in names) == 2

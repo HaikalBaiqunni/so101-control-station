@@ -381,6 +381,7 @@ class MainWindow(QMainWindow):
         self.gamepad_worker: GamepadWorker | None = None
         self.twin_worker: TwinWorker | None = None
         self._twin_path = ""   # the MJCF the twin was last asked to show
+        self._pending_twin_path = ""   # waiting for the previous TwinWorker to finish
         self.current_positions: dict[str, float] = dict.fromkeys(JOINT_ORDER, 0.0)
         # (lo, hi) in degrees, from whichever calibration is currently loaded -
         # used to turn a raw degree value into "fraction of real travel" for
@@ -820,11 +821,21 @@ class MainWindow(QMainWindow):
         """Stop a QThread worker without blocking the GUI thread and without
         letting it get garbage-collected while its OS thread is still alive
         (see _shutting_down_workers)."""
+        is_finished = getattr(worker, "isFinished", None)   # stand-in workers in tests are not QThreads
+        if is_finished is not None and is_finished():
+            return   # its `finished` has already been emitted and will not come again
         self._shutting_down_workers.append(worker)
 
         def _on_finished():
             if worker in self._shutting_down_workers:
                 self._shutting_down_workers.remove(worker)
+            # Disconnect, or the worker's (C++) connection keeps this closure - and through it
+            # the worker and self - alive forever: a cycle Python's GC cannot see. It kept every
+            # retired worker and every closed window in memory.
+            try:
+                worker.finished.disconnect(_on_finished)
+            except (RuntimeError, TypeError):
+                pass
 
         worker.finished.connect(_on_finished)
         worker.stop()
@@ -955,7 +966,7 @@ class MainWindow(QMainWindow):
     def _on_sim_scene_ready(self, info) -> None:
         if self.sender() is not self.robot_worker:
             return   # a retiring simulation's last scene
-        self._on_twin_load(info.xml_path, remember=False)
+        self._on_twin_load(info.xml_path, remember=False, kinematics_path=info.physics_xml_path)
         self.camera_panel.set_extra_sources([(SIM_CAMERA_SOURCE, "Simulation - top camera")])
         self.connection_panel.set_scene_text("Objects (ground truth, L x W x H): " + "; ".join(
             f"{o.length_mm:.0f} x {o.width_mm:.0f} x {o.height_mm:.0f} mm {o.shape}" for o in info.objects))
@@ -2918,10 +2929,12 @@ class MainWindow(QMainWindow):
         return fractions
 
     # ---------------------------------------------------------------- digital twin
-    def _on_twin_load(self, path: str, remember: bool = True) -> None:
+    def _on_twin_load(self, path: str, remember: bool = True, kinematics_path: str | None = None) -> None:
         if not path:
             return
-        self._build_kinematics(path)
+        # A simulation scene passes its visual-free copy for the kinematics: the same joints and
+        # TCP at a fraction of the memory (see core.sim_scene.strip_visuals).
+        self._build_kinematics(kinematics_path or path)
         self._twin_path = path
         # Remembered per robot profile (not one single global path), so
         # switching the Robot combo back and forth doesn't keep discarding
@@ -2933,12 +2946,24 @@ class MainWindow(QMainWindow):
             mjcf_paths = dict(self._load_settings().get("mjcf_path_by_profile", {}))
             mjcf_paths[self.robot_profile.key] = path
             self._save_setting("mjcf_path_by_profile", mjcf_paths)
+        if self.twin_worker and self.twin_worker.isFinished():
+            # e.g. its model failed to load: nothing to wait for, and waiting on a `finished`
+            # that was already emitted would mean the new twin never starts
+            self.twin_worker = None
         if self.twin_worker:
             old_worker = self.twin_worker
             self.twin_worker = None
-            old_worker.finished.connect(lambda: self._start_twin_worker(path))
+            # The newest request wins if several arrive before the old worker has finished. A bound
+            # method rather than a lambda capturing self: see _start_twin_worker's load_failed.
+            self._pending_twin_path = path
+            old_worker.finished.connect(self._start_pending_twin_worker)
             self._retire_worker(old_worker)
         else:
+            self._start_twin_worker(path)
+
+    def _start_pending_twin_worker(self) -> None:
+        path, self._pending_twin_path = self._pending_twin_path, ""
+        if path and self.twin_worker is None:
             self._start_twin_worker(path)
 
     def _on_twin_frame(self, frame) -> None:
@@ -2955,6 +2980,9 @@ class MainWindow(QMainWindow):
             return
         self.twin_panel.show_frame(frame)
 
+    def _on_twin_load_failed(self, message: str) -> None:
+        self.twin_panel.set_caption(f"failed to load: {message}")
+
     def _start_twin_worker(self, path: str) -> None:
         self.twin_worker = TwinWorker(
             path,
@@ -2963,7 +2991,10 @@ class MainWindow(QMainWindow):
             arm_joints=list(profile_arm_joints(self.robot_profile)),
         )
         self.twin_worker.frame_ready.connect(self._on_twin_frame)
-        self.twin_worker.load_failed.connect(lambda msg: self.twin_panel.set_caption(f"failed to load: {msg}"))
+        # A bound method, not a lambda: a lambda capturing self, stored in the worker's (C++)
+        # connection while self holds the worker, is a cycle Python's GC cannot see through -
+        # it kept every closed window alive, with its kinematic model (~80 MB for the B601-DM).
+        self.twin_worker.load_failed.connect(self._on_twin_load_failed)
         self.twin_worker.neutral_pose_ready.connect(self._on_neutral_pose_ready)
         # Re-connected per worker (not once in __init__) because a new scene
         # load retires the old TwinWorker and starts a fresh one - a signal
