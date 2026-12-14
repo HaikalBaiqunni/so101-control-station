@@ -16,3 +16,6 @@ leader_*.json
 waypoints*.json
 gui_settings.json
 tools/_shots/
+
+# training / evaluation outputs
+outputs/

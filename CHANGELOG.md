@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A closed-loop policy runner for the simulator** (`core/sim_policy.py`, `tools/eval_policy_sim.py`): runs a trained LeRobot policy (ACT, SmolVLA, ...) in the workcell at 30 fps from the joint state and the top and wrist cameras, and judges success from the physics (which bin the object rests in, and which its true width calls for). `docs/TRAINING.md` walks through generate, export, train, evaluate; `docs/RESEARCH_PLAN.md` collects the research ideas and related work. `generate_sim_dataset.py` gained `--objects`.
 - **Scripted measure-and-sort expert and a dataset generator** for ACT / VLA training in the simulator
   (`core/sim_expert.py`, `tools/generate_sim_dataset.py`): one object per episode named by colour and shape,
   measured by the depth camera then the gripper gauge, sorted into a bin by the measured width; smooth
