@@ -7,20 +7,38 @@ The task: *measure the width of the object and sort it - under 40 mm into the bl
 bin.* A scripted expert (`core/sim_expert.py`) demonstrates it; the policy learns from those demonstrations.
 
 > **Status:** steps 1 and 2 were run end to end (100 episodes generated and exported, loads back in LeRobot);
-> step 4's runner is tested by replaying expert actions. **Training itself has not been run yet** - the first
-> attempt stopped for a missing package (now in step 0), so the flags in step 3 are untested. Check them
-> against `lerobot-train --help` for your LeRobot version, and expect to adjust.
+> step 4's runner is tested by replaying expert actions. On 2026-12-14 a 60-step smoke run went through every
+> step (generate, export, train, evaluate) on the office RTX 4090 laptop with LeRobot 0.7.1; the step 3 command
+> below is the one that ran. The first full ACT run (30k steps) followed the same day: **50% success** in the
+> simulator - see "First full run" under step 4.
 
 ## 0. Setup (once)
 
 ```powershell
 pip install -r requirements.txt
-pip install "lerobot[dataset]" "lerobot[training]"
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+pip install "lerobot[dataset,training]" --extra-index-url https://download.pytorch.org/whl/cu126
 ```
 
 `lerobot[training]` (it brings `accelerate`) is only needed to train; `lerobot-train` stops at start-up without it.
 
 LeRobot needs a CUDA build of PyTorch to use the GPU (`python -c "import torch; print(torch.cuda.is_available())"`).
+A plain `pip install lerobot` on Windows brings the CPU build, hence the CUDA index above. Checked on the office
+machine (2026-12-14) in a separate conda env cloned from the GUI env: torch 2.14.1+cu126, LeRobot 0.7.1,
+`cuda True` on the RTX 4090 laptop GPU.
+
+**Laptops with two GPUs (Windows):** MuJoCo renders with whatever GPU Windows gives `python.exe`, by default the
+integrated one. On the office laptop that was the Intel iGPU: about 80 ms per frame, so the generator took ~78 s
+per episode instead of ~7 s (profiled: `mjr_render` + `mjr_readPixels` were 97% of the time; physics ~2 s).
+Setting `python.exe` to High performance in Windows Settings > Display > Graphics did **not** change it there. What
+worked is NVIDIA's Optimus override, set in the shell before running the generator or the evaluation:
+
+```powershell
+$env:SHIM_MCCOMPAT = "0x800000001"
+```
+
+With it the renderer reports `NVIDIA GeForce RTX 4090 Laptop GPU` and one episode takes 2.5 s instead of 73 s,
+with identical output for the same seed.
 Rendering the cameras needs OpenGL, so run the generator and the evaluation on a machine with a display or a
 GPU driver, not on a bare CI runner. On Windows, `torchcodec` may fail to load; LeRobot then falls back to PyAV
 by itself - the message is harmless.
@@ -50,8 +68,19 @@ action (7), and the instruction as the task.
 ## 3. Train ACT
 
 ```powershell
-lerobot-train --dataset.repo_id=local/sim-sort-1obj --dataset.root=outputs/lerobot/sim-sort-1obj --policy.type=act --policy.device=cuda --policy.push_to_hub=false --batch_size=8 --steps=30000 --save_freq=5000 --num_workers=2 --output_dir=outputs/train/act-sort --job_name=act-sort --wandb.enable=false
+lerobot-train --dataset.repo_id=local/sim-sort-1obj --dataset.root=outputs/lerobot/sim-sort-1obj --policy.type=act --policy.device=cuda --policy.push_to_hub=false --batch_size=8 --steps=30000 --save_freq=5000 --num_workers=2 --output_dir=outputs/train/act-sort --job_name=act-sort
 ```
+
+Smoke-tested on LeRobot 0.7.1 (2026-12-14, 5 episodes, 60 steps, batch 8): about 11 steps/s on the RTX 4090
+laptop GPU, 1.5 GB of GPU memory, loss 40 -> 5.3, checkpoint written and loaded back by step 4. Two things found:
+
+- `--wandb.enable` no longer exists in 0.7.1 (logging moved to `--trackio.*`, off by default): leave it out.
+- **Windows:** after saving a checkpoint LeRobot links `checkpoints/last` with a symlink, which needs Developer Mode
+  (Settings > System > For developers) or an administrator shell. Without it the run stops with
+  `WinError 1314` right after the first checkpoint - the checkpoint itself is saved. Where Developer Mode is locked
+  (company laptops), run `python tools/lerobot_train_win.py` with the same arguments instead of `lerobot-train`: it
+  keeps the symlink where allowed and otherwise copies the checkpoint to `checkpoints/last` (tested: two
+  checkpoints, `last` written, run exits cleanly).
 
 Sizing: on a 4 GB GTX 1650 keep `--batch_size` at 8 or below; on a 16 GB RTX 4090 laptop use 32 or more and raise
 `--num_workers`. Checkpoints land in `outputs/train/act-sort/checkpoints/<step>/pretrained_model`. Resume with
@@ -66,6 +95,18 @@ python tools/eval_policy_sim.py outputs/train/act-sort/checkpoints/last/pretrain
 Each episode is a fresh scene (seeds the generator never uses). Success is judged from the physics. Reported:
 `success_rate` (object in the bin its true width calls for), `in_any_bin_rate` (did the task at all) and
 `sorted_correctly_given_in_bin` (the metrology part). `--videos` saves top + wrist rollouts next to `eval.json`.
+
+### First full run (2026-12-14, office RTX 4090 laptop)
+
+Trained with `tools/lerobot_train_win.py`, the step 3 flags plus `--batch_size=32 --num_workers=4 --log_freq=500`,
+on the 100-episode dataset (50,262 frames). 30,000 steps took 2 h 9 min (~4 steps/s, 4 GB GPU memory); loss
+fell to 0.036 (L1 0.035). Data loading took about as long per step as the update (0.12 s vs 0.14 s), so more
+`--num_workers` may help.
+
+Evaluation, 20 episodes, `last` checkpoint: **success 0.50**, in any bin 0.60, sorted correctly given in a bin 0.83,
+returned home 0.50. The 10 failures: 8 episodes where the object never reached a bin within 30 s, and 2 mis-sorts,
+both near the 40 mm threshold (44.9 mm into blue, 36.7 mm into orange). Not yet looked into: watching the failure
+videos, evaluating earlier checkpoints, more demonstrations.
 
 ## 5. Next: a language-conditioned policy
 
