@@ -78,3 +78,37 @@ def test_a_policy_that_does_nothing_fails_cleanly(tmp_path):
     assert not result.success and not result.in_any_bin and result.placed_in is None
     assert result.homed and result.frames == 60
     assert bin_of(robot, info.objects[0].name) is None and at_home(robot)
+
+
+def test_a_thread_bound_policy_does_all_its_torch_work_on_one_thread(monkeypatch):
+    """The app keeps CUDA on one long-lived thread (core/sim_policy.ThreadBoundPolicy)."""
+    import threading
+
+    import core.sim_policy as sp
+
+    seen = []
+
+    class Stub:
+        type, device, image_keys, image_size = "stub", "cpu", [], (32, 24)
+
+        def __init__(self, checkpoint, device):
+            seen.append(("load", threading.get_ident()))
+
+        def reset(self):
+            seen.append(("reset", threading.get_ident()))
+
+        def act(self, observation, task=""):
+            seen.append(("act", threading.get_ident()))
+            return np.zeros(7, np.float32)
+
+    monkeypatch.setattr(sp, "LoadedPolicy", Stub)
+    calls = []
+    for _ in range(2):   # from two different threads, like the loader and the simulation
+        worker = threading.Thread(target=lambda: calls.append(sp.ThreadBoundPolicy("ckpt")))
+        worker.start()
+        worker.join()
+    policy = calls[0]
+    policy.reset()
+    assert policy.act({}).shape == (7,) and policy.type == "stub" and policy.image_size == (32, 24)
+    assert [kind for kind, _ in seen] == ["load", "load", "reset", "act"]
+    assert len({ident for _, ident in seen}) == 1 and seen[0][1] != threading.get_ident()

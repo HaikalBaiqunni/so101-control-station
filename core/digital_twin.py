@@ -13,6 +13,7 @@ import math
 import mujoco
 import numpy as np
 
+from .gl_lock import GL_LOCK
 from .kinematics import Tcp, TcpSpec, resolve_tcp, tcp_pose
 from .sim_scene import OBJECT_GROUP
 
@@ -54,7 +55,8 @@ class DigitalTwin:
         # instead of upscaling a small fixed frame (blurry + letterboxed).
         self.model.vis.global_.offwidth = max(self.model.vis.global_.offwidth, MAX_RENDER_W)
         self.model.vis.global_.offheight = max(self.model.vis.global_.offheight, MAX_RENDER_H)
-        self.renderer = mujoco.Renderer(self.model, height=height, width=width)
+        with GL_LOCK:
+            self.renderer = mujoco.Renderer(self.model, height=height, width=width)
         # A free camera MuJoCo itself owns nothing of - unlike qpos, nothing
         # about camera pose is simulation state, so it's fine to mutate this
         # directly from mouse input with no physics implications either way.
@@ -316,16 +318,23 @@ class DigitalTwin:
         height = max(64, min(int(height), MAX_RENDER_H))
         if (width, height) == (self.width, self.height):
             return
-        self.renderer.close()
-        self.width, self.height = width, height
-        self.renderer = mujoco.Renderer(self.model, height=height, width=width)
+        with GL_LOCK:
+            self.renderer.close()
+            self.width, self.height = width, height
+            self.renderer = mujoco.Renderer(self.model, height=height, width=width)
+
+    def close(self) -> None:
+        """Free the GL context now, on the owning thread (not whenever the GC gets to it)."""
+        with GL_LOCK:
+            self.renderer.close()
 
     def render(self, overlays: bool = True) -> np.ndarray:
         self._apply_mimics(self.data)
         mujoco.mj_forward(self.model, self.data)
-        self.renderer.update_scene(self.data, camera=self.camera, scene_option=self.scene_option)
-        if overlays:
-            if self._ghost_fractions:
-                self._draw_ghost()
-            self._draw_frames()
-        return self.renderer.render()  # HxWx3 uint8 RGB
+        with GL_LOCK:
+            self.renderer.update_scene(self.data, camera=self.camera, scene_option=self.scene_option)
+            if overlays:
+                if self._ghost_fractions:
+                    self._draw_ghost()
+                self._draw_frames()
+            return self.renderer.render()  # HxWx3 uint8 RGB

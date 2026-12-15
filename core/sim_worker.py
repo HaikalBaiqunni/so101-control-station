@@ -30,6 +30,7 @@ import mujoco
 import numpy as np
 from PySide6.QtCore import QThread, Signal
 
+from .gl_lock import GL_LOCK
 from .robot_profiles import RobotProfile
 from .sim_expert import SIZE_THRESHOLD_MM, EpisodeCameras, pickable_targets
 from .sim_policy import DEFAULT_IMAGE_SIZE, MAX_EPISODE_S, PolicyRollout
@@ -294,9 +295,9 @@ class PolicyLoader(QThread):
 
     def run(self) -> None:
         try:
-            from .sim_policy import LoadedPolicy
+            from .sim_policy import ThreadBoundPolicy
 
-            policy = LoadedPolicy(self.checkpoint, self.device)
+            policy = ThreadBoundPolicy(self.checkpoint, self.device)
         except ImportError as exc:
             self.failed.emit(f"needs PyTorch and LeRobot in this Python ({exc.name or exc}); "
                              "see docs/TRAINING.md, step 0")
@@ -340,17 +341,21 @@ class SimCameraWorker(QThread):
                     sid, path, qpos = snap
                     if sid != scene_id:
                         if renderer is not None:
-                            renderer.close()
+                            with GL_LOCK:
+                                renderer.close()
                         model = mujoco.MjModel.from_xml_path(path)
                         data = mujoco.MjData(model)
                         width, height = CAMERA_SIZE
-                        renderer = mujoco.Renderer(model, height=height, width=width)
+                        with GL_LOCK:
+                            renderer = mujoco.Renderer(model, height=height, width=width)
                         scene_id = sid
                     if qpos.shape[0] == model.nq:
                         data.qpos[:] = qpos
                         mujoco.mj_forward(model, data)
-                        renderer.update_scene(data, camera=self.camera, scene_option=option)
-                        self.frame_ready.emit(renderer.render().copy())
+                        with GL_LOCK:
+                            renderer.update_scene(data, camera=self.camera, scene_option=option)
+                            frame = renderer.render().copy()
+                        self.frame_ready.emit(frame)
                         if not announced:
                             self.started_ok.emit()
                             announced = True
@@ -359,4 +364,5 @@ class SimCameraWorker(QThread):
             self.error.emit(f"simulation camera: {exc}")
         finally:
             if renderer is not None:
-                renderer.close()
+                with GL_LOCK:
+                    renderer.close()

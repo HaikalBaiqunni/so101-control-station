@@ -391,7 +391,9 @@ then **Run policy**. The scene goes back to its start and the policy drives the 
 the Camera panel (*Simulation - top* / *wrist camera*). Each run lands in a table: the object's true width, the bin it
 ended up in and the one it should be in, and the time. **New scene** draws a fresh scene with the chosen number of
 objects (ACT was trained on one). **Stop**, the red Stop or torque off end a run; Jog and the leader are ignored
-while it runs. The app's Python needs PyTorch and LeRobot for this (the rest of the app does not).
+while it runs. The app's Python needs PyTorch and LeRobot for this (the rest of the app does not). With the
+simulated cameras open in the Camera panel as well, runs go slower than real time (every render shares one GPU
+lock); the result is the same.
 
 What is simulated and what is not:
 

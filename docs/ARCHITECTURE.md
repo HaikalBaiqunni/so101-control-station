@@ -37,6 +37,8 @@ core/
                        input() prompts.
   setup_worker.py      Bus scanning and servo id/baudrate assignment - the
                        in-GUI equivalent of lerobot-setup-motors.
+  gl_lock.py           GL_LOCK: one lock around every mujoco.Renderer create /
+                       render / close, on any thread (an NVIDIA deadlock otherwise).
   digital_twin.py      MuJoCo model/render wrapper. Degree- AND fraction-based
                        joint setters (see CALIBRATION.md for why both).
   twin_worker.py       The twin's render loop on its own QThread, 15 fps.

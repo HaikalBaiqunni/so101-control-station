@@ -18,6 +18,7 @@ GUI) does not need them. Rendering needs OpenGL, like core/sim_expert.EpisodeCam
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 
 import numpy as np
@@ -72,6 +73,40 @@ class LoadedPolicy:
         action = predict_action(observation, self.policy, self.device, self.pre, self.post,
                                 use_amp=False, task=task)
         return action.squeeze(0).detach().cpu().numpy()
+
+
+_TORCH_THREAD: ThreadPoolExecutor | None = None
+
+
+def torch_thread() -> ThreadPoolExecutor:
+    """One long-lived thread for everything torch does in the app (see ThreadBoundPolicy)."""
+    global _TORCH_THREAD
+    if _TORCH_THREAD is None:
+        _TORCH_THREAD = ThreadPoolExecutor(max_workers=1, thread_name_prefix="torch")
+    return _TORCH_THREAD
+
+
+class ThreadBoundPolicy:
+    """A LoadedPolicy whose every call - loading included - runs on torch_thread().
+
+    Why: in the app the simulation runs the policy on its own QThread, which ends on Disconnect.
+    A thread that has used CUDA ending while other threads make OpenGL calls (the twin, the sim
+    cameras) deadlocked the whole app on Windows with the NVIDIA driver (seen: the GUI hung on
+    Disconnect after a run; a CPU stand-in policy never did). Keeping CUDA on one thread that
+    lives as long as the app avoids that thread exit. The evaluation tool does not need this."""
+
+    def __init__(self, checkpoint: str, device: str | None = None):
+        self._thread = torch_thread()
+        self._policy: LoadedPolicy = self._thread.submit(LoadedPolicy, checkpoint, device).result()
+
+    def __getattr__(self, name):          # type, device, image_keys, image_size
+        return getattr(self._policy, name)
+
+    def reset(self) -> None:
+        self._thread.submit(self._policy.reset).result()
+
+    def act(self, observation: dict[str, np.ndarray], task: str = "") -> np.ndarray:
+        return self._thread.submit(self._policy.act, observation, task).result()
 
 
 @dataclass

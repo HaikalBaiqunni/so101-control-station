@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   disconnecting end a run; goals from Jog or the leader are ignored while it runs. Loading needs PyTorch and LeRobot
   and happens off the GUI thread (`core.sim_worker.PolicyLoader`); `core.sim_policy.PolicyRollout` steps an episode
   one tick at a time and `run_policy` (the evaluation) now uses it.
+- **One lock around every OpenGL call** (`core/gl_lock.py`: the twin, the simulated cameras, the policy's cameras).
+  On Windows with the NVIDIA GPU, GL contexts closing on two threads while a third rendered could hang the whole
+  app (seen on Disconnect after a policy run). The policy's torch calls also stay on one long-lived thread
+  (`core.sim_policy.ThreadBoundPolicy`).
 - **A closed-loop policy runner for the simulator** (`core/sim_policy.py`, `tools/eval_policy_sim.py`): runs a trained LeRobot policy (ACT, SmolVLA, ...) in the workcell at 30 fps from the joint state and the top and wrist cameras, and judges success from the physics (which bin the object rests in, and which its true width calls for). `docs/TRAINING.md` walks through generate, export, train, evaluate; `docs/RESEARCH_PLAN.md` collects the research ideas and related work. `generate_sim_dataset.py` gained `--objects`.
 - **Scripted measure-and-sort expert and a dataset generator** for ACT / VLA training in the simulator
   (`core/sim_expert.py`, `tools/generate_sim_dataset.py`): one object per episode named by colour and shape,
