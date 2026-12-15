@@ -37,6 +37,7 @@ from dataclasses import asdict, dataclass, field
 import mujoco
 import numpy as np
 
+from .gl_lock import GL_LOCK
 from .gripper_gauge import GaugeCalibration, GripperGauge
 from .measure import MeasureSettings, measure_objects
 from .sim_camera import render_depth
@@ -126,7 +127,8 @@ class EpisodeCameras:
         self.model = mujoco.MjModel.from_xml_path(xml_path)
         self.data = mujoco.MjData(self.model)
         self.cameras = cameras
-        self.renderer = mujoco.Renderer(self.model, height=size[1], width=size[0])
+        with GL_LOCK:
+            self.renderer = mujoco.Renderer(self.model, height=size[1], width=size[0])
         self.option = mujoco.MjvOption()
         self.option.geomgroup[3] = 0                # the robot's coarse collision hulls
         self.option.geomgroup[OBJECT_GROUP] = 1
@@ -135,13 +137,15 @@ class EpisodeCameras:
         self.data.qpos[:] = qpos
         mujoco.mj_forward(self.model, self.data)
         frames = {}
-        for camera in self.cameras:
-            self.renderer.update_scene(self.data, camera=camera, scene_option=self.option)
-            frames[camera] = self.renderer.render().copy()
+        with GL_LOCK:
+            for camera in self.cameras:
+                self.renderer.update_scene(self.data, camera=camera, scene_option=self.option)
+                frames[camera] = self.renderer.render().copy()
         return frames
 
     def close(self) -> None:
-        self.renderer.close()
+        with GL_LOCK:
+            self.renderer.close()
 
 
 Tick = Callable[[dict[str, float], dict[str, float]], None]    # (state, action) after each control step

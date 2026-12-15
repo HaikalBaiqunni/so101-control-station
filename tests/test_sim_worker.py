@@ -10,6 +10,7 @@ from __future__ import annotations
 import gc
 import time
 
+import numpy as np
 import pytest
 from PySide6.QtWidgets import QApplication
 
@@ -279,3 +280,159 @@ def test_the_twin_loads_again_after_a_failed_load(qapp, tmp_path, monkeypatch):
     finally:
         w.close()
         pump(qapp, 0.3)
+
+
+# --------------------------------------------------------------------------- the policy runner
+class BlankCameras:
+    def render(self, qpos):
+        blank = np.zeros((24, 32, 3), np.uint8)
+        return {"top": blank, "wrist": blank}
+
+    def close(self):
+        pass
+
+
+class ScriptedPolicy:
+    """Stands in for core.sim_policy.LoadedPolicy: replays `actions`, then holds the last one."""
+
+    type = "scripted"
+    device = "cpu"
+    image_keys = ["observation.images.top", "observation.images.wrist"]
+    image_size = (32, 24)
+
+    def __init__(self, actions):
+        self.actions = [np.asarray(a, np.float32) for a in actions]
+        self.t = 0
+
+    def reset(self):
+        self.t = 0
+
+    def act(self, observation, task=""):
+        action = self.actions[min(self.t, len(self.actions) - 1)]
+        self.t += 1
+        return action
+
+
+def reach_policy(joint1_deg):
+    return ScriptedPolicy([[HOME_APP.get(n, 0.0) if n != "joint1" else joint1_deg for n in PROFILE.joint_order]])
+
+
+def policy_worker(qapp, seed, object_count=1):
+    w = SimRobotWorker(PROFILE, seed=seed, object_count=object_count)
+    w.make_cameras = lambda _path, _size: BlankCameras()
+    w.events = {"connected": [], "positions": [], "started": [], "progress": [], "finished": [], "errors": []}
+    w.connection_changed.connect(w.events["connected"].append)
+    w.positions_updated.connect(w.events["positions"].append)
+    w.policy_started.connect(w.events["started"].append)
+    w.policy_progress.connect(w.events["progress"].append)
+    w.policy_finished.connect(lambda result, message: w.events["finished"].append((result, message)))
+    w.error.connect(w.events["errors"].append)
+    w.start()
+    assert wait_for(qapp, lambda: w.events["connected"] == [True]), w.events["errors"]
+    return w
+
+
+class TestPolicyRunner:
+    def test_a_policy_drives_the_arm_until_the_time_is_up(self, qapp):
+        w = policy_worker(qapp, seed=4)
+        try:
+            w.request_speed_percent(30)
+            w.request_run_policy(reach_policy(25.0), max_seconds=1.5)
+            assert wait_for(qapp, lambda: w.events["finished"])
+            result, message = w.events["finished"][0]
+            assert w.events["started"][0]["target"] == w.scene.objects[0].name
+            assert w.events["started"][0]["task"].startswith("Measure the width of the")
+            assert result is not None and not result.success and result.frames == 45 and message == ""
+            assert w.events["progress"][-1] == pytest.approx(1.5)
+            assert not w.policy_running
+            pump(qapp, 0.2)
+            assert w.events["positions"][-1]["joint1"] == pytest.approx(25.0, abs=2.0)
+            assert w.last_goals["joint1"] == pytest.approx(25.0, abs=1.0)   # holds where the policy left it
+            # goals sent while it ran were ignored; afterwards they work again, at the restored speed
+            w.request_goal("joint1", 0.0)
+            assert wait_for(qapp, lambda: abs(w.events["positions"][-1]["joint1"]) < 0.5)
+        finally:
+            w.stop()
+            w.wait(5000)
+
+    def test_torque_off_stops_a_run(self, qapp):
+        w = policy_worker(qapp, seed=4)
+        try:
+            w.request_run_policy(reach_policy(25.0), max_seconds=30.0)
+            assert wait_for(qapp, lambda: w.events["started"])
+            w.request_torque(False)
+            assert wait_for(qapp, lambda: w.events["finished"])
+            assert w.events["finished"][0] == (None, "stopped: torque off")
+            w.request_run_policy(reach_policy(25.0), max_seconds=30.0)
+            assert wait_for(qapp, lambda: len(w.events["started"]) == 2)
+            w.request_stop_policy()
+            assert wait_for(qapp, lambda: len(w.events["finished"]) == 2)
+            assert w.events["finished"][1] == (None, "stopped")
+        finally:
+            w.stop()
+            w.wait(5000)
+
+    def test_replaying_an_expert_episode_sorts_the_object(self, qapp, tmp_path):
+        import json
+        import os
+
+        import tools.generate_sim_dataset as gen
+
+        summary = gen.generate(str(tmp_path / "rec"), "t", episodes=1, seed=5, threshold_mm=40.0, video=False,
+                               size=(32, 24), scene_dir=str(tmp_path / "gen_scenes"), log=lambda *_: None,
+                               objects=1)
+        folder = os.path.join(summary["dataset"], "episode_000000")
+        labels = json.load(open(os.path.join(folder, "meta.json"), encoding="utf-8"))["labels"]
+        actions = np.load(os.path.join(folder, "data.npz"))["action"]
+        w = policy_worker(qapp, seed=labels["scene_seed"])
+        try:
+            w.request_run_policy(ScriptedPolicy(actions), target_name=labels["target"])
+            assert wait_for(qapp, lambda: w.events["finished"], timeout_s=60.0)
+            result, _ = w.events["finished"][0]
+            assert result.success and result.homed and result.placed_in == labels["bin_correct"]
+        finally:
+            w.stop()
+            w.wait(5000)
+
+    def test_the_policy_panel_runs_a_policy_through_the_app(self, qapp, win):
+        panel = win.policy_panel
+        assert not panel.run_btn.isEnabled()
+        win.connection_panel.sim_switch.setChecked(True)
+        win.connection_panel.connect_btn.click()
+        assert wait_for(qapp, lambda: win._follower_connected and panel.target_combo.count() > 0)
+        win.robot_worker.make_cameras = lambda _path, _size: BlankCameras()
+        assert not panel.run_btn.isEnabled()                 # nothing loaded yet
+        win._on_policy_loaded(reach_policy(20.0))
+        assert "scripted on cpu" in panel.policy_label.text()
+        assert panel.run_btn.isEnabled()
+        panel.max_spin.setValue(5)
+        panel.run_btn.click()
+        assert wait_for(qapp, lambda: panel.table.rowCount() == 1, timeout_s=20.0)
+        assert panel.table.item(0, 5).text() == "FAIL"
+        assert panel.summary_label.text() == "0 of 1 runs succeeded"
+        assert win.follower_torque_enabled and win.control_source == "manual"
+
+        panel.objects_spin.setValue(2)
+        panel.scene_btn.click()
+        assert wait_for(qapp, lambda: panel.target_combo.count() == 2)
+
+        win.connection_panel.connect_btn.click()            # Disconnect
+        assert wait_for(qapp, lambda: win.robot_worker is None)
+        assert not panel.run_btn.isEnabled() and panel.target_combo.count() == 0
+
+    def test_loading_without_torch_says_what_is_missing(self, qapp, win, monkeypatch):
+        import builtins
+
+        real_import = builtins.__import__
+
+        def no_torch(name, *args, **kwargs):
+            if name == "torch" or name.startswith("lerobot"):
+                raise ImportError(f"No module named '{name}'", name=name)
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "__import__", no_torch)
+        win.policy_panel.path_edit.setText("some/checkpoint")
+        win.policy_panel.load_btn.click()
+        assert wait_for(qapp, lambda: win._policy_loader is None)
+        assert "needs PyTorch and LeRobot" in win.policy_panel.policy_label.text()
+        assert not win.policy_panel.run_btn.isEnabled()

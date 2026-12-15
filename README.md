@@ -109,7 +109,7 @@ Two layouts hold the same panels; no feature exists in only one of them.
 | | |
 |---|---|
 | **Top bar** | Robot picker, status chips, the gripper width readout, search (**Ctrl+K**), About and **Stop**. |
-| **Task rail** (left) | **Operate**, **Measure** (Gauge, B601-DM), **Teach** (Waypoints), **Record**, **Tune** (B601-DM), **Telemetry**, **Setup**. One task at a time. |
+| **Task rail** (left) | **Operate**, **Measure** (Gauge, B601-DM), **Teach** (Waypoints), **Record**, **Policy** (B601-DM simulation), **Tune** (B601-DM), **Telemetry**, **Setup**. One task at a time. |
 | **Tiles** (middle) | The **Digital twin** and the **Cameras** side by side, with a draggable divider. **Expand** gives one tile (the twin, or a single camera) the whole middle; **Esc** or **Restore** brings the rest back. **View options** on the twin holds Ghost target, Axes, HUD overlay, the Camera tile switch, Reset View and the model file. |
 | **Right panel** | Only what the task needs. Operate shows **Connection**, **Control source** and **Jog**; every other task shows its own tool, with **Jog** as a fold-out underneath so you can still move the arm while measuring, teaching or recording. Wide tools (Telemetry) widen the panel. |
 
@@ -121,7 +121,7 @@ the choice is saved and applies after a restart (the app offers to restart itsel
 |---|---|
 | **Top bar** | Robot picker, Follower / Leader / Torque / source chips, search (**Ctrl+K**), Waypoints, Telemetry, Tune and Gauge (B601-DM), Record, Setup, About, and a red **Stop** (follower torque off and back to Manual; **Ctrl+Shift+Space**). |
 | **Floating cards** | **View** (Ghost target, Axes, HUD overlay, Camera, Reset View, model file), **Jog**, **Connection** + **Control source**, **Camera**. Drag by the handle, minimise to a tab with the **-** button, resize the camera from its corner. Cards never overlap each other or the top bar; if a small window leaves no room, View and Camera fold into their tab by themselves. Positions are saved; *Reset layout* restores them. |
-| **Drawers** | **Waypoints**, **Telemetry**, **Tune**, **Record**, **Gauge** open on the right, one at a time. Below 1600 px wide the top-bar buttons show icons only. |
+| **Drawers** | **Waypoints**, **Telemetry**, **Tune**, **Record**, **Gauge**, **Policy** open on the right, one at a time. Below 1600 px wide the top-bar buttons show icons only. |
 | **Setup hub** | **Motors and ids**, **Calibration**, **Inputs**, **Data and logs**, per robot. |
 | **Command palette** | **Ctrl+K**: navigation, view toggles, control-source choice and the calibration dialogs. Nothing in it moves an arm. |
 | **About** | Creator, version, licence and the tech stack with the versions installed on your machine. |
@@ -382,6 +382,18 @@ the bin chosen and the bin the true width calls for. While the gripper holds the
 so a policy sees the measurement in its own state. About 9 s of compute per 15-20 s episode with video; the gauge is
 calibrated once on simulated reference blocks first. An object within a few tenths of a millimetre of the threshold
 can be sorted differently from its true width - the labels record when that happens.
+
+### Run a trained policy (Policy task)
+
+After training (see [docs/TRAINING.md](docs/TRAINING.md)), open **Policy** while the simulated follower is
+connected. Pick the checkpoint's `pretrained_model` folder, press **Load** (seconds to a minute: it imports PyTorch),
+then **Run policy**. The scene goes back to its start and the policy drives the arm - watch it in the twin and in
+the Camera panel (*Simulation - top* / *wrist camera*). Each run lands in a table: the object's true width, the bin it
+ended up in and the one it should be in, and the time. **New scene** draws a fresh scene with the chosen number of
+objects (ACT was trained on one). **Stop**, the red Stop or torque off end a run; Jog and the leader are ignored
+while it runs. The app's Python needs PyTorch and LeRobot for this (the rest of the app does not). With the
+simulated cameras open in the Camera panel as well, runs go slower than real time (every render shares one GPU
+lock); the result is the same.
 
 What is simulated and what is not:
 

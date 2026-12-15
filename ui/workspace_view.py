@@ -41,6 +41,7 @@ MODES = (
     ("gauge", "Measure", "gauge"),
     ("waypoints", "Teach", "waypoints"),
     ("record", "Record", "record"),
+    ("policy", "Policy", "policy"),
     ("tune", "Tune", "tune"),
     ("telemetry", "Telemetry", "telemetry"),
     ("setup", "Setup", "setup"),

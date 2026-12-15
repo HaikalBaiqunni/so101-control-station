@@ -67,6 +67,9 @@ Each episode is a fresh scene (seeds the generator never uses). Success is judge
 `success_rate` (object in the bin its true width calls for), `in_any_bin_rate` (did the task at all) and
 `sorted_correctly_given_in_bin` (the metrology part). `--videos` saves top + wrist rollouts next to `eval.json`.
 
+To watch a policy instead, run it in the app: **Policy** task, Simulation mode (README, *Run a trained policy*).
+Start the app from the Python you trained in, so it has PyTorch and LeRobot.
+
 ## 5. Next: a language-conditioned policy
 
 For SmolVLA the instruction must matter. The threshold is fixed at 40 mm today, so a policy can ignore the words.

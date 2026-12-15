@@ -194,3 +194,4 @@ class TwinWorker(QThread):
             self.frame_ready.emit(frame)
             elapsed = time.perf_counter() - t0
             time.sleep(max(0.0, RENDER_INTERVAL_S - elapsed))
+        twin.close()   # free the GL context here, on its own thread (core/gl_lock.py)

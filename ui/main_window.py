@@ -64,6 +64,7 @@ from core.sim_worker import (
     SIM_CAMERA_SOURCES,
     SIM_PORT,
     SIM_WRIST_CAMERA_SOURCE,
+    PolicyLoader,
     SimCameraWorker,
     SimRobotWorker,
 )
@@ -87,6 +88,7 @@ from .gripper_gauge_panel import GripperGaugePanel
 from .jog_panel import JogPanel
 from .joint_panel import JointPanel
 from .keyboard_jog_panel import KEY_JOG_MAP, KeyboardJogPanel
+from .policy_panel import PolicyPanel
 from .recorder_panel import RecorderPanel
 from .setup_hub import SetupHub
 from .setup_panel import SetupPanel
@@ -220,6 +222,7 @@ class MainWindow(QMainWindow):
         self.dm_tune_panel = DmTunePanel(joint_order=PROFILES['rebot_b601_dm'].joint_order)
         self.recorder_panel = RecorderPanel()
         self.gripper_gauge_panel = GripperGaugePanel()
+        self.policy_panel = PolicyPanel()
 
         # ================================================================ STAGE PAGE
         # The twin fills the stage with floating cards over it (View, Jog, the
@@ -242,6 +245,7 @@ class MainWindow(QMainWindow):
         self.drawer.addWidget(self.dm_tune_panel)
         self.drawer.addWidget(self.recorder_panel)
         self.drawer.addWidget(self.gripper_gauge_panel)
+        self.drawer.addWidget(self.policy_panel)
         self.drawer.setMinimumWidth(440)
         self.drawer.setContentsMargins(0, TopBar.BAR_H, 0, 0)
         self.drawer.hide()
@@ -610,6 +614,13 @@ class MainWindow(QMainWindow):
         self.dm_calibration_page.gripper_auto_requested.connect(self._on_gripper_auto_range)
         self.connection_panel.calibrate_gripper_auto_requested.connect(self._on_gripper_auto_range)
         self.connection_panel.new_scene_requested.connect(self._on_sim_new_scene)
+        self._policy = None
+        self._policy_loader: PolicyLoader | None = None
+        self.policy_panel.path_edit.setText(self._load_settings().get("policy_checkpoint", ""))
+        self.policy_panel.load_requested.connect(self._on_policy_load)
+        self.policy_panel.run_requested.connect(self._on_policy_run)
+        self.policy_panel.stop_requested.connect(self._on_policy_stop)
+        self.policy_panel.new_scene_requested.connect(self._on_policy_new_scene)
         self.dm_calibration_page.leader_calibrate_requested.connect(self._on_leader_calibrate_requested)
         self.dm_calibration_page.open_ids_requested.connect(self._show_motors_and_ids)
         self.dm_setup_panel.set_mapping(self._load_settings().get("dm_can_id_mapping", {}))
@@ -816,6 +827,11 @@ class MainWindow(QMainWindow):
             self._gauge_abort("robot changed", release=False)
             if self.drawer.currentWidget() is self.gripper_gauge_panel:
                 self.top_bar.nav_buttons["gauge"].setChecked(False)
+        # the policy runner needs the simulated workcell
+        has_sim = self.robot_profile.key in SIMULATED_PROFILES
+        self.top_bar.nav_buttons["policy"].setVisible(has_sim)
+        if not has_sim and self.drawer.currentWidget() is self.policy_panel:
+            self.top_bar.nav_buttons["policy"].setChecked(False)
 
         if self.robot_profile.key == "rebot_b601_dm":
             self.setup_stack.setCurrentWidget(self.dm_setup_panel)
@@ -968,6 +984,9 @@ class MainWindow(QMainWindow):
         self.session_logger.log_event("Follower (simulation): starting")
         self.robot_worker = SimRobotWorker(self.robot_profile)
         self.robot_worker.scene_ready.connect(self._on_sim_scene_ready)
+        self.robot_worker.policy_started.connect(self._on_policy_started)
+        self.robot_worker.policy_progress.connect(self.policy_panel.on_progress)
+        self.robot_worker.policy_finished.connect(self._on_policy_finished)
         self.robot_worker.positions_updated.connect(self._on_positions_updated)
         self.robot_worker.telemetry_updated.connect(self._on_telemetry_updated)
         self.robot_worker.error.connect(self._on_robot_error)
@@ -980,6 +999,8 @@ class MainWindow(QMainWindow):
             return   # a retiring simulation's last scene
         self._sim_info = info
         self.gripper_gauge_panel.camera_measure.set_available(True)
+        self.policy_panel.set_sim_live(True)
+        self.policy_panel.set_scene(info.objects)
         self._on_twin_load(info.xml_path, remember=False, kinematics_path=info.physics_xml_path)
         self.camera_panel.set_extra_sources([(SIM_CAMERA_SOURCE, "Simulation - top camera"),
                                              (SIM_WRIST_CAMERA_SOURCE, "Simulation - wrist camera")])
@@ -1023,6 +1044,75 @@ class MainWindow(QMainWindow):
         if isinstance(self.robot_worker, SimRobotWorker):
             self.robot_worker.request_new_scene()
 
+    # ---------------------------------------------------------------- policy runner (simulation)
+    def _on_policy_load(self, path: str) -> None:
+        if self._policy_loader is not None:
+            return
+        self._save_setting("policy_checkpoint", path)
+        self.policy_panel.set_loading(path)
+        self.session_logger.log_event(f"Policy: loading {path}")
+        loader = PolicyLoader(path)
+        loader.loaded.connect(self._on_policy_loaded)
+        loader.failed.connect(self._on_policy_load_failed)
+        loader.finished.connect(self._on_policy_loader_done)
+        self._policy_loader = loader
+        loader.start()
+
+    def _on_policy_loaded(self, policy) -> None:
+        self._policy = policy
+        w, h = policy.image_size
+        text = (f"Loaded: {policy.type} on {policy.device}, cameras "
+                f"{', '.join(k.rsplit('.', 1)[-1] for k in policy.image_keys) or 'none'} at {w} x {h}.")
+        self.policy_panel.set_loaded(text)
+        self.session_logger.log_event(f"Policy: {text}")
+
+    def _on_policy_load_failed(self, message: str) -> None:
+        self.policy_panel.set_loaded(None, message)
+        self.session_logger.log_event(f"Policy: load failed - {message}")
+
+    def _on_policy_loader_done(self) -> None:
+        loader, self._policy_loader = self._policy_loader, None
+        if loader is not None:
+            loader.deleteLater()
+
+    def _on_policy_run(self, target: str, threshold_mm: float, max_seconds: float) -> None:
+        worker = self.robot_worker
+        if not isinstance(worker, SimRobotWorker) or self._policy is None:
+            return
+        # the policy owns the arm for the run: nothing else may send goals or replay a sequence
+        self._gauge_abort("policy run", release=False)
+        self.control_source_panel.force_manual()
+        self._jog_release_all()
+        self._on_stop_sequence()
+        self._on_torque(True)
+        worker.request_run_policy(self._policy, target, threshold_mm, max_seconds)
+        self.policy_panel.set_running(True)
+
+    def _on_policy_stop(self) -> None:
+        if isinstance(self.robot_worker, SimRobotWorker):
+            self.robot_worker.request_stop_policy()
+
+    def _on_policy_new_scene(self, objects: int) -> None:
+        if isinstance(self.robot_worker, SimRobotWorker):
+            self.robot_worker.request_new_scene(object_count=objects)
+
+    def _on_policy_started(self, info: dict) -> None:
+        if self.sender() is not self.robot_worker:
+            return
+        self.policy_panel.on_started(info)
+        self.session_logger.log_event(f"Policy run: {info.get('task') or info.get('target')}")
+
+    def _on_policy_finished(self, result, message: str) -> None:
+        if self.sender() is not self.robot_worker:
+            return
+        self.policy_panel.on_finished(result, message)
+        if result is not None:
+            self.session_logger.log_event(
+                f"Policy run: {'SUCCESS' if result.success else 'FAIL'} - W {result.true_width_mm:.1f} mm -> "
+                f"{result.placed_in or 'no bin'} (should be {result.bin_correct}), {result.seconds:.1f} s")
+        else:
+            self.session_logger.log_event(f"Policy run ended: {message}")
+
     def _sim_twin_qpos(self):
         """The simulator's full state for the twin, only while the twin shows that same scene."""
         worker = self.robot_worker
@@ -1038,6 +1128,8 @@ class MainWindow(QMainWindow):
         shows it) and its scene in the twin, which goes back to the profile's own model."""
         self._sim_info = None
         self._sim_depth_camera = None
+        self.policy_panel.set_running(False)
+        self.policy_panel.set_sim_live(False)
         self.gripper_gauge_panel.camera_measure.set_available(
             False, "Needs a depth camera - available in Simulation mode for now.")
         for slot, worker in list(self.camera_workers.items()):
@@ -1383,7 +1475,7 @@ class MainWindow(QMainWindow):
     PAGE_STAGE = 0
     PAGE_SETUP = 1
     DRAWER_PANELS = {"waypoints": "teaching_panel", "telemetry": "telemetry_panel", "tune": "dm_tune_panel",
-                     "record": "recorder_panel", "gauge": "gripper_gauge_panel"}
+                     "record": "recorder_panel", "gauge": "gripper_gauge_panel", "policy": "policy_panel"}
 
     def _show_motors_and_ids(self) -> None:
         self.setup_hub.show_section("Motors and ids")
@@ -1426,7 +1518,7 @@ class MainWindow(QMainWindow):
             return
         buttons = self.top_bar.nav_buttons
         self.rail.set_current(next((key for key, button in buttons.items() if button.isChecked()), "operate"))
-        for key in ("tune", "gauge"):   # robot-specific tools: the rail follows the nav buttons
+        for key in ("tune", "gauge", "policy"):   # robot-specific tools: the rail follows the nav buttons
             self.rail.set_mode_visible(key, not buttons[key].isHidden())
 
     def _set_ui_layout(self, name: str) -> None:
@@ -1498,6 +1590,9 @@ class MainWindow(QMainWindow):
             actions.append(PaletteAction("Open Tune", "drawer: MIT gains, presets, tracking", show("tune"), "kp kd gain pid"))
             actions.append(PaletteAction("Open Gripper gauge", "drawer: measure objects with the gripper",
                                          show("gauge"), "caliper measure size width"))
+        if self.robot_profile.key in SIMULATED_PROFILES:
+            actions.append(PaletteAction("Open Policy", "drawer: run a trained policy in simulation",
+                                         show("policy"), "act lerobot checkpoint model inference"))
         for title in self.setup_hub.section_titles():
             actions.append(PaletteAction(f"Setup: {title}", "", setup_section(title)))
         actions += [

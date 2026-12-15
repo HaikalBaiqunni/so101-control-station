@@ -103,6 +103,9 @@ def _draw(name: str, p: QPainter) -> None:
         p.drawLine(QPointF(14, 9), QPointF(17, 9))
         for x in (8, 10.5, 13):
             p.drawLine(QPointF(x, 17), QPointF(x, 19.5))
+    elif name == "policy":   # a play triangle in a rounded frame: "let the model run it"
+        p.drawRoundedRect(QRectF(3, 4, 18, 16), 3, 3)
+        _poly(p, [(10, 8.5), (16, 12), (10, 15.5), (10, 8.5)])
     elif name == "doc":
         _poly(p, [(6, 3), (14, 3), (19, 8), (19, 21), (6, 21), (6, 3)])
         for y in (12, 15.5):
