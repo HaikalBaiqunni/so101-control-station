@@ -52,8 +52,10 @@ core/
                        twin and the sim camera load too.
   sim_robot.py         Physics of that scene in the app's units (the twin's
                        fraction mapping), POS_VEL-style speed cap, torque on/off.
-  sim_worker.py        SimRobotWorker (a drop-in for DmRobotWorker) and
-                       SimCameraWorker (a camera source rendering the top camera).
+  sim_worker.py        SimRobotWorker (a drop-in for DmRobotWorker; also runs a
+                       policy rollout live), SimCameraWorker (a camera source
+                       rendering the top camera), PolicyLoader (checkpoint, off
+                       the GUI thread).
   measure.py           L x W x H in mm of every object on a table from one overhead
                        depth image: RANSAC table plane, height mask, blobs,
                        footprint rectangle. Knows nothing of where the depth
@@ -91,6 +93,8 @@ ui/
   camera_panel.py      Camera display + device picker.
   camera_measure_panel.py  "Size from camera" in the Measure task: annotated
                        depth picture and a measured-vs-true table.
+  policy_panel.py      Policy task: load a checkpoint, run it on the simulated
+                       arm, table of runs.
   style.py             Dark QSS theme (palette, pill buttons, floating-card look).
   top_bar.py           Floating top bar (robot picker, chips, drawers, Stop) and ShellHost.
   stage_view.py        The stage: full-bleed twin + floating cards (drag, minimise to

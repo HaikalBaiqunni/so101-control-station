@@ -15,7 +15,7 @@ camera and gripper gauge produce the numbers). Phase plan:
 | 2 | Measuring in sim: depth camera L x W x H, gripper gauge | merged (PR #5) |
 | 3 | Scripted expert + dataset generator, wrist camera, Recorder extra cameras | merged (PR #6) |
 | 4 | Dataset, training (ACT, then SmolVLA), policy runner | **in progress** - PR #7 has the tooling |
-| 5 | Policy runner inside the GUI | not started (`core/sim_policy.py` is the headless version) |
+| 5 | Policy runner inside the GUI | Policy task (`ui/policy_panel.py`), simulation only |
 | 6 | Real robot (RealSense, gauge blocks) | not started |
 
 **Do next, in this order:**

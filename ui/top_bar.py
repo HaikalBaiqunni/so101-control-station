@@ -20,14 +20,14 @@ class TopBar(QWidget):
     """Pure view: it owns no robot state. MainWindow feeds it through
     set_chip() and listens to nav_toggled / stop_requested."""
 
-    nav_toggled = Signal(str, bool)   # "waypoints" | "telemetry" | "tune" | "record" | "gauge" | "setup", checked
+    nav_toggled = Signal(str, bool)   # "waypoints" | "telemetry" | "tune" | "record" | "gauge" | "policy" | "setup", checked
     stop_requested = Signal()
     palette_requested = Signal()
     about_requested = Signal()
     layout_requested = Signal()       # the Classic layout's way back to the Workspace layout
 
     NAV = (("waypoints", "Waypoints"), ("telemetry", "Telemetry"), ("tune", "Tune"),
-           ("record", "Record"), ("gauge", "Gauge"), ("setup", "Setup"))
+           ("record", "Record"), ("gauge", "Gauge"), ("policy", "Policy"), ("setup", "Setup"))
     BAR_H = BAR_H
 
     def __init__(self, robot_combo: QComboBox):
